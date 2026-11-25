@@ -1,0 +1,11 @@
+{
+  "schema": "jetmax.primitives.v1",
+  "catalog_version": "20261117-v1",
+  "profile": {"status": "pending", "reference": null},
+  "actions": [
+    {"joint": "arm_base", "action_id": "jetmax_joint.arm_base.move_raw.v1", "name": "底座旋转", "aliases": ["底座", "基座", "base"], "unit": "raw", "modes": ["absolute", "delta"], "fields": ["target_raw", "delta_raw", "duration_ms"], "required_by_mode": {"absolute": ["target_raw", "duration_ms"], "delta": ["delta_raw", "duration_ms"]}, "defaults": {}, "result": "target_observed"},
+    {"joint": "arm_shoulder", "action_id": "jetmax_joint.arm_shoulder.move_raw.v1", "name": "大臂运动", "aliases": ["大臂", "肩关节", "shoulder"], "unit": "raw", "modes": ["absolute", "delta"], "fields": ["target_raw", "delta_raw", "duration_ms"], "required_by_mode": {"absolute": ["target_raw", "duration_ms"], "delta": ["delta_raw", "duration_ms"]}, "defaults": {}, "result": "target_observed"},
+    {"joint": "arm_elbow", "action_id": "jetmax_joint.arm_elbow.move_raw.v1", "name": "小臂运动", "aliases": ["小臂", "肘关节", "elbow"], "unit": "raw", "modes": ["absolute", "delta"], "fields": ["target_raw", "delta_raw", "duration_ms"], "required_by_mode": {"absolute": ["target_raw", "duration_ms"], "delta": ["delta_raw", "duration_ms"]}, "defaults": {}, "result": "target_observed"},
+    {"joint": "gripper", "action_id": "jetmax_joint.gripper.set_angle.v1", "name": "夹爪开合", "aliases": ["夹爪", "爪子", "gripper"], "unit": "deg", "modes": ["absolute", "delta"], "fields": ["target_deg", "delta_deg"], "required_by_mode": {"absolute": ["target_deg"], "delta": ["delta_deg"]}, "defaults": {}, "delta_direction": "正数向内夹，负数向外开", "result": "command_written"}
+  ]
+}

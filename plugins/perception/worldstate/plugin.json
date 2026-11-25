@@ -1,0 +1,154 @@
+{
+  "id": "worldstate",
+  "name": "JetMax WorldState",
+  "version": "0.2.0",
+  "entry": "main.py",
+  "provides": [
+    "telemetry_provider"
+  ],
+  "enabled_default": false,
+  "ros2": {
+    "schema_version": 1,
+    "ports": [
+      {
+        "id": "camera",
+        "direction": "subscribe",
+        "message_types": [
+          "sensor_msgs/msg/CompressedImage"
+        ],
+        "default_topic": "/camera/color/image_raw/compressed",
+        "qos_preset": "sensor_data",
+        "execution_lane": "sensor",
+        "requires_runtime_running": false,
+        "queue": {
+          "capacity": 1,
+          "overflow": "keep_latest",
+          "max_age_ms": 0,
+          "max_message_bytes": 1048576,
+          "max_bytes": 1048576
+        }
+      },
+      {
+        "id": "yolo_json",
+        "direction": "subscribe",
+        "message_types": [
+          "std_msgs/msg/String"
+        ],
+        "default_topic": "/yolo/json",
+        "qos_preset": "sensor_data",
+        "execution_lane": "sensor",
+        "requires_runtime_running": false,
+        "queue": {
+          "capacity": 1,
+          "overflow": "keep_latest",
+          "max_age_ms": 0,
+          "max_message_bytes": 131072,
+          "max_bytes": 131072
+        }
+      },
+      {
+        "id": "yolo_jpg",
+        "direction": "subscribe",
+        "message_types": [
+          "sensor_msgs/msg/CompressedImage"
+        ],
+        "default_topic": "/yolo/jpg",
+        "qos_preset": "sensor_data",
+        "execution_lane": "sensor",
+        "requires_runtime_running": false,
+        "queue": {
+          "capacity": 1,
+          "overflow": "keep_latest",
+          "max_age_ms": 0,
+          "max_message_bytes": 1048576,
+          "max_bytes": 1048576
+        }
+      },
+      {
+        "id": "joint_base",
+        "direction": "subscribe",
+        "message_types": [
+          "jetmax_joint_interfaces/msg/JointState"
+        ],
+        "default_topic": "/jetmax_hw/arm_base/state",
+        "qos_preset": "sensor_data",
+        "execution_lane": "sensor",
+        "requires_runtime_running": false,
+        "queue": {
+          "capacity": 1,
+          "overflow": "keep_latest",
+          "max_age_ms": 0,
+          "max_message_bytes": 32768,
+          "max_bytes": 32768
+        }
+      },
+      {
+        "id": "joint_shoulder",
+        "direction": "subscribe",
+        "message_types": [
+          "jetmax_joint_interfaces/msg/JointState"
+        ],
+        "default_topic": "/jetmax_hw/arm_shoulder/state",
+        "qos_preset": "sensor_data",
+        "execution_lane": "sensor",
+        "requires_runtime_running": false,
+        "queue": {
+          "capacity": 1,
+          "overflow": "keep_latest",
+          "max_age_ms": 0,
+          "max_message_bytes": 32768,
+          "max_bytes": 32768
+        }
+      },
+      {
+        "id": "joint_elbow",
+        "direction": "subscribe",
+        "message_types": [
+          "jetmax_joint_interfaces/msg/JointState"
+        ],
+        "default_topic": "/jetmax_hw/arm_elbow/state",
+        "qos_preset": "sensor_data",
+        "execution_lane": "sensor",
+        "requires_runtime_running": false,
+        "queue": {
+          "capacity": 1,
+          "overflow": "keep_latest",
+          "max_age_ms": 0,
+          "max_message_bytes": 32768,
+          "max_bytes": 32768
+        }
+      },
+      {
+        "id": "joint_gripper",
+        "direction": "subscribe",
+        "message_types": [
+          "jetmax_joint_interfaces/msg/JointState"
+        ],
+        "default_topic": "/jetmax_hw/gripper/state",
+        "qos_preset": "sensor_data",
+        "execution_lane": "sensor",
+        "requires_runtime_running": false,
+        "queue": {
+          "capacity": 1,
+          "overflow": "keep_latest",
+          "max_age_ms": 0,
+          "max_message_bytes": 32768,
+          "max_bytes": 32768
+        }
+      }
+    ]
+  },
+  "publishes": [
+    {
+      "topic": "worldstate.snapshot",
+      "label": "World snapshot",
+      "schema": "worldstate.snapshot.v1"
+    },
+    {
+      "topic": "worldstate.health",
+      "label": "Source health heartbeat",
+      "schema": "worldstate.health.v1"
+    }
+  ],
+  "subscribes": []
+}

@@ -1,0 +1,17 @@
+{
+  "joint_control": {
+    "enabled": false,
+    "backend": "real",
+    "load": "unknown",
+    "limits": {
+      "arm_base": null,
+      "arm_shoulder": null,
+      "arm_elbow": null,
+      "gripper": null
+    }
+  },
+  "ros2": {
+    "revision": 0,
+    "bindings": {}
+  }
+}
