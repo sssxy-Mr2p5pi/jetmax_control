@@ -87,20 +87,9 @@ YOLO JPEG 的 `header.frame_id` 按最后一个冒号拆为 `stream_id:frame_id`
 
 本地 YOLO 源码会持久化 `stream_id`，不能据它断定推理程序重启。插件用本次会话、ROS 绑定代次、发布者 GID 和可选上游 epoch 标记来源变化。若推理 worker 在同一 ROS 发布者内部重启且没有显式 epoch，本插件不能保证识别这一重启；输出会标明这个限制。最多保留 64 个已退役来源身份用于拒绝迟到帧，不缓存历史图像。
 
-## 开发验证与后续接入
+## 安装与离线测试
 
-需要 Python 3.10+ 和当前主工程的 EX 源码，其中 D04 复用 `core/decision/observations.py`。关节归一化纯函数已随插件打包，不要求真机有新版 `core/control`；来源和哈希记录在 `NORMALIZER_SOURCE.json`。离线测试不要求安装 ROS，不启动 EX 服务、不连接机器人，也不读取生产配置：
-
-```bash
-cd /home/sssxy/Projects/AstrEX_project_main/docs/AstrEX_workingTree/jetmax_real_control/world_state_plugin
-PYTHONDONTWRITEBYTECODE=1 \
-PYTHONPATH="..:/home/sssxy/Projects/AstrEX_project_main/apps/AstrBotEX" \
-/usr/bin/python3 -B -m unittest discover -s tests -v
-```
-
-后续接入应使用开发／验收 EX 实例，加载本目录副本后显式开启插件与 ROS 输入绑定；沿用该实例已配置的 ROS 环境。插件不自行创建 ROS 节点、线程或更改 domain。真机旧 SDK 未提供发布者 GID 时如实标明，依赖绑定代次和可选的硬件 `session_id` 判断来源变化；详细实测见结果文件。
-
-此轮部署获准短暂停顿。运动测试另需新鲜回读和现场确认；插件不会自行开放运动。
+见[仓库说明](../../../README.md)。
 
 ## Topic 发布
 

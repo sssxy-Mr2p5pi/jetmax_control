@@ -23,7 +23,10 @@ pytest.importorskip('jetmax_joint_nodes.nodes', reason='Build jetmax_joint_nodes
 
 from astrbot_ex.core.actions.ledger import ActionLedger, OwnerBinding
 from astrbot_ex.core.actions.models import ActionCommand
-from astrbot_ex.core.control.jetmax_joint import ACTION_IDS, JOINTS, JetMaxJointPlugin
+from plugins.control.jetmax_joint.jetmax_joint import ACTION_IDS, JOINTS
+from astrbot_ex.core.local_plugins import LocalPluginManager
+from astrbot_ex.core.plugin_registry import PluginRegistry
+from scripts.package_plugins import package_plugins
 from astrbot_ex.core.decision.observations import ObservationStore
 from astrbot_ex.core.environments.manager import EnvironmentManager
 from astrbot_ex.core.environments.plugin_api import PluginRosFacade
@@ -59,7 +62,13 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
     monkeypatch.setenv('ROS_DOMAIN_ID', '175')
     monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
     monkeypatch.setenv('ROS_LOG_DIR', str(tmp_path / 'ros-logs'))
-    manifest = json.loads((APP / 'plugins/control/jetmax_joint/plugin.json').read_text())
+    loader = LocalPluginManager(plugins_root=tmp_path / 'plugins', state_path=tmp_path / 'state.json',
+                                registry=PluginRegistry(), event_bus=EventBus(), topic_bus=TopicBus())
+    for archive in package_plugins(tmp_path / 'packages'):
+        loader.install_zip(archive)
+    record = loader.records['jetmax_joint']
+    manifest = json.loads((record.root / 'plugin.json').read_text())
+    plugin_class = loader._import_module(record).Plugin
     server_log = tmp_path / 'fake-server.log'
     server_stream = server_log.open('w')
     server = subprocess.Popen([
@@ -90,7 +99,7 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         config = {'joint_control': {'enabled': True, 'backend': 'fake', 'load': 'unloaded',
                   'limits': {j: [470, 700] for j in JOINTS[:3]}}}
         config['joint_control']['limits']['gripper'] = [45, 89]
-        plugin = JetMaxJointPlugin(SimpleNamespace(config=config, ros=facade, actions=reports,
+        plugin = plugin_class(SimpleNamespace(config=config, ros=facade, actions=reports,
                                                    topic_bus=topic_bus))
         manager.select('ros2')
         manager._worker.join(10)
@@ -137,6 +146,9 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         evidence['source_epochs'] = {j: plugin._state(j)['source_epoch'] for j in JOINTS}
 
         def submit(joint, cid, params):
+            # A terminal result can precede the next idle state publication.
+            poll(lambda: plugin.states[joint][0]['phase'] == 'idle'
+                 and plugin._fresh(joint, time.monotonic_ns()))
             cmd = dict(schema_version=1, command_id=cid, ex_session='ros-integration',
                 goal_id='task-goal', goal_revision=1, decision_id='decision',
                 owner=BINDING.owner, plugin_generation=1, action_id=ACTION_IDS[joint],
@@ -174,6 +186,21 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         assert plugin._state('gripper')['actual_opening_mm']['state'] == 'unsupported'
         assert plugin._state('gripper')['position_raw']['state'] == 'unsupported'
         evidence['pwm'] = pwm.details
+
+        for joint in ('arm_shoulder', 'arm_elbow'):
+            submit(joint, joint + '-move', {'target_raw': 550, 'duration_ms': 400})
+            poll(lambda: status(joint + '-move').status == 'succeeded' and joint not in plugin.active)
+            cid = joint + '-cancel'
+            submit(joint, cid, {'target_raw': 620, 'duration_ms': 4000})
+            poll(lambda: plugin._state(joint)['command_written']
+                 and plugin.active[joint].op is not None
+                 and plugin._state(joint)['goal_id'] == plugin.active[joint].op.snapshot()['goal_id'])
+            assert plugin.on_action_cancel(cid, 'operator_cancel') == 'requested'
+            poll(lambda: status(cid).status == 'canceled' and joint not in plugin.active, timeout=7)
+        submit('gripper', 'cancel-pwm', {'mode': 'absolute', 'target_deg': 69})
+        assert plugin.on_action_cancel('cancel-pwm', 'operator_cancel') == 'requested'
+        poll(lambda: status('cancel-pwm').status == 'canceled' and 'gripper' not in plugin.active)
+        assert plugin._state('gripper')['last_written_deg']['value'] == 75
 
         submit('arm_base', 'cancel', {'target_raw': 650, 'duration_ms': 4000})
         poll(lambda: plugin.active['arm_base'].op is not None

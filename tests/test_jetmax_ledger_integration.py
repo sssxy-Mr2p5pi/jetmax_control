@@ -14,7 +14,7 @@ from unittest.mock import patch
 from astrbot_ex.core.actions.dispatcher import ActionDispatcher
 from astrbot_ex.core.actions.ledger import ActionLedger, OwnerBinding
 from astrbot_ex.core.actions.plugin_api import PluginActionAPI
-from astrbot_ex.core.control.jetmax_joint import ACTION_IDS, JOINTS, JetMaxJointPlugin
+from plugins.control.jetmax_joint.jetmax_joint import ACTION_IDS, JOINTS, JetMaxJointPlugin
 from astrbot_ex.core.plugin_actor import PluginActor
 
 
@@ -104,7 +104,7 @@ class JetMaxLedgerIntegrationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.clock = SimpleNamespace(monotonic_ns=lambda: self.now)
         self.now = time.monotonic_ns()
-        self.clock_patch = patch("astrbot_ex.core.control.jetmax_joint.time", self.clock)
+        self.clock_patch = patch("plugins.control.jetmax_joint.jetmax_joint.time", self.clock)
         self.clock_patch.start()
         self.binding = OwnerBinding("jetmax_joint", 1)
         self.ledger = ActionLedger(Path(self.tmp.name) / "actions.sqlite")

@@ -116,7 +116,7 @@ Jazzy 与 Nano/Humble 最终各 48 个 pytest 用例通过，colcon 含 6 个测
 
 底座、大臂使用 1 秒期限；小臂的 1 秒测试未捕获位移，保留为未通过，经用户确认改为 2 秒后重测通过。大臂超时的现场确认因终端笔误而由聊天补录；原始记录保留。停止观察仅覆盖本次空载小范围及约 3 秒窗口，不证明永久静止或全工作空间安全。
 
-完整结果、局部配置和原始事件见[实机验收记录](../../../docs/AstrEX_workingTree/jetmax_real_control/acceptance/20261101-SvhtPO/RESULT.md)。验收进程已经退出，期限注入已关闭。夹爪实测开度仍不可用，角度标定、负载任务和实机并行尚未验证。
+完整结果、局部配置和原始事件见迁移前主项目的 `docs/AstrEX_workingTree/jetmax_real_control/acceptance/20261101-SvhtPO/RESULT.md`。验收进程已经退出，期限注入已关闭。夹爪实测开度仍不可用，角度标定、负载任务和实机并行尚未验证。
 
 ## 最小实机验收客户端
 

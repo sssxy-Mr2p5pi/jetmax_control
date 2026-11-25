@@ -1,6 +1,7 @@
 """Joint execution through EX-managed ROS clients."""
-from astrbot_ex.core.control.jetmax_joint import JetMaxJointPlugin
+from .jetmax_joint import JetMaxJointPlugin
+from .primitive_provider import JointPrimitiveProvider
 
 
 class Plugin(JetMaxJointPlugin):
-    pass
+    create_primitive_provider = staticmethod(JointPrimitiveProvider)

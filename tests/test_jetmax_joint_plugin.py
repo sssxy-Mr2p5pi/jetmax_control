@@ -11,7 +11,7 @@ import pytest
 
 from astrbot_ex.core.actions.ledger import ActionLedger, OwnerBinding
 from astrbot_ex.core.actions.models import ActionCommand
-from astrbot_ex.core.control import jetmax_joint as module
+from plugins.control.jetmax_joint import jetmax_joint as module
 
 
 BINDING = OwnerBinding('jetmax_joint', 1)

@@ -13,9 +13,7 @@ from pathlib import Path
 class PublicationTests(fixtures.Base):
     def setUp(self):
         super().setUp()
-        root = Path(__file__).resolve().parents[1]
-        spec = importlib.util.spec_from_file_location('publication_world', root / 'main.py')
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        from plugins.perception.worldstate import main as module
         self.handles = {p: fixtures.FakeHandle() for p in fixtures.PORTS}
         self.plugin = module.Plugin(NS(ros=NS(subscribe=lambda p: self.handles[p]), config={}))
         self.plugin.adapter.close()

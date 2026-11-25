@@ -3,7 +3,7 @@ from dataclasses import replace
 import json
 import unittest
 
-from astrbot_ex.core.control.jetmax_observation import (
+from plugins.control.jetmax_joint.jetmax_observation import (
     StopWindowObserver, StopWindowPolicy, normalize_joint_state, unloaded_acceptance_policy,
 )
 

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from astrbot_ex.core.actions.ledger import StopEvidence
 from astrbot_ex.core.actions.models import ActionCommand
-from astrbot_ex.core.control.jetmax_observation import (
+from .jetmax_observation import (
     normalize_joint_state, StopWindowObserver, unloaded_acceptance_policy,
 )
 

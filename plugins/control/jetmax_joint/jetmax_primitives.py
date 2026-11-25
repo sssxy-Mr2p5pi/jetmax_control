@@ -6,10 +6,9 @@ import json
 from decimal import Decimal
 from pathlib import Path
 import re
-import uuid
 
 
-CATALOG_PATH = Path(__file__).resolve().parents[3] / 'plugins/control/jetmax_joint/primitives.json'
+CATALOG_PATH = Path(__file__).with_name('primitives.json')
 NUMBER = re.compile(
     r'(?P<value>[+-]?\d+(?:\.\d+)?|[负正]?[零〇一二两三四五六七八九十百千]+)\s*'
     r'(?P<unit>milliseconds?|seconds?|raw|毫秒|刻度|ticks?|degrees?|deg|秒|度|ms|s)?', re.I)
@@ -159,22 +158,3 @@ def execution_params(binding, joint_observation):
             raise ValueError('current_joint_position_unavailable')
         target = position['value'] + params['delta_raw']
     return {'target_raw': target, 'duration_ms': params['duration_ms']}
-
-
-def encode_request(payload, jpeg=None):
-    """Reuse JPEG bytes in a multipart request; the cache key is not an upload."""
-    if not jpeg:
-        return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode(), {'Content-Type': 'application/json'}
-    token = 'frame-' + uuid.uuid4().hex
-    payload = copy.deepcopy(payload)
-    payload['state']['image']['asset'] = token
-    payload['assets'] = {token: {'type': 'image', 'part': 'frame'}}
-    boundary = 'jetmax-' + uuid.uuid4().hex
-    request = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
-    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="request"\r\n'
-            'Content-Type: application/json\r\n\r\n').encode() + request
-    body += (f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="frame"; filename="frame.jpg"\r\n'
-             'Content-Type: image/jpeg\r\n\r\n').encode() + jpeg
-    body += f'\r\n--{boundary}--\r\n'.encode()
-    return body, {'Content-Type': 'multipart/form-data; boundary=' + boundary,
-                  'TypeSafe-Danger-Zone-Images': 'true'}

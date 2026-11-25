@@ -1,27 +1,14 @@
 """EX single-file entry point for the isolated, read-only world-state plugin."""
 from __future__ import annotations
 
-import hashlib
-import importlib
-from pathlib import Path
-import sys
-import types
 import copy
 import json
+from pathlib import Path
 
-# EX loads entry files without a package context. Do not change global sys.path
-# or reuse a sibling installation's modules.
-_root = Path(__file__).resolve().parent
-_name = '_jetmax_world_state_' + hashlib.sha256(str(_root).encode()).hexdigest()[:16]
-if _name not in sys.modules:
-    _package = types.ModuleType(_name)
-    _package.__path__ = [str(_root)]
-    sys.modules[_name] = _package
-WorldStateStore = importlib.import_module(_name + '.store').WorldStateStore
-D04Adapter = importlib.import_module(_name + '.adapter').D04Adapter
-PORTS = importlib.import_module(_name + '.schema').PORTS
-plain = importlib.import_module(_name + '.schema').plain
-Recorder = importlib.import_module(_name + '.recording').Recorder
+from .adapter import D04Adapter
+from .recording import Recorder
+from .schema import PORTS, plain
+from .store import WorldStateStore
 
 
 class Plugin:
@@ -39,7 +26,7 @@ class Plugin:
         self._sequences = {'worldstate.snapshot': 0, 'worldstate.health': 0}
         self._publish_error = ''
         self._publish_errors = {}
-        self._recorder = Recorder(getattr(context, 'plugin_root', _root),
+        self._recorder = Recorder(getattr(context, 'plugin_root', Path(__file__).resolve().parent),
             (getattr(context, 'config', None) or {}).get('acceptance_recording', False))
 
     def _enabled(self, topic):

@@ -9,9 +9,9 @@ import tempfile
 from types import SimpleNamespace as NS
 import unittest
 
-from world_state_plugin.schema import PORTS, JOINT_PORTS, freeze, plain
-from world_state_plugin.store import WorldStateStore
-from world_state_plugin.adapter import D04Adapter, VISION_SOURCE, JOINT_SOURCE
+from plugins.perception.worldstate.schema import PORTS, JOINT_PORTS, freeze, plain
+from plugins.perception.worldstate.store import WorldStateStore
+from plugins.perception.worldstate.adapter import D04Adapter, VISION_SOURCE, JOINT_SOURCE
 
 
 class Clock:
@@ -358,9 +358,7 @@ class FakeHandle:
 class PluginTests(Base):
     def setUp(self):
         super().setUp()
-        root = Path(__file__).resolve().parents[1]
-        spec = importlib.util.spec_from_file_location('test_ex_single_file_world', root / 'main.py')
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        from plugins.perception.worldstate import main as module
         self.handles = {p: FakeHandle() for p in PORTS}
         self.plugin = module.Plugin(NS(ros=NS(subscribe=lambda p: self.handles[p]), config={}))
         self.plugin.adapter.close()
