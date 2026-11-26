@@ -2,6 +2,8 @@
 
 JetMax 真机的 ROS 2 驱动和 AstrBotEX 插件。Nano 使用 Ubuntu 22.04 / ROS 2 Humble，开发机使用 Jazzy。两个 ROS 包必须从同一版本一起构建，关节状态通过 `session_id` 区分驱动会话。
 
+正式安装后，在 Nano 的 Bash 中执行 `source ~/astrex/jetmax-control/current/install/setup.bash`。
+
 ## Nano 上构建
 
 从仓库根目录执行。构建机需要系统 Python、ROS 2、colcon 和包清单中的依赖。

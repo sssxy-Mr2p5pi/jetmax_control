@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>jetmax_joint_nodes</name><version>0.2.0</version>
+  <name>jetmax_joint_nodes</name><version>0.3.0</version>
   <description>Four real JetMax joint nodes with one hardware session.</description>
   <maintainer email="maintainer@example.invalid">AstrEX</maintainer>
   <license>Apache-2.0</license>

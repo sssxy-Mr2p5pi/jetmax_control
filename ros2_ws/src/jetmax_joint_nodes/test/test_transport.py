@@ -70,3 +70,31 @@ def test_native_query_echo_partial_write_and_timeout_restore(native_fake, mode, 
     assert (lib.jm_test_state(1, 0), lib.jm_test_state(1, 1)) == (1, 0)
     if mode != 2:
         assert bytes(lib.jm_test_byte(i) for i in range(lib.jm_test_count())) == encode_frame(3, POSITION_READ)
+
+
+def test_real_open_prepares_i2c_but_only_goal_writes(tmp_path, monkeypatch):
+    import os
+    import sys
+    from unittest.mock import Mock
+    from jetmax_joint_nodes import backends, grouped_gpio
+
+    serial, smbus, gpio = Mock(), Mock(), Mock()
+    with (tmp_path / 'uart').open('wb') as uart:
+        serial.Serial.return_value.fileno.return_value = uart.fileno()
+        monkeypatch.setitem(sys.modules, 'serial', serial)
+        monkeypatch.setitem(sys.modules, 'smbus2', smbus)
+        monkeypatch.setattr(backends.fcntl, 'ioctl', Mock())
+        monkeypatch.setattr(grouped_gpio, 'GroupedDirectionGPIO', gpio)
+        monkeypatch.setattr(backends.ctypes, 'CDLL', Mock())
+        backend = RealBackend({'serial_device': str(uart.name)}, library_path='fixture')
+        with pytest.raises(RuntimeError, match='not open'):
+            backend.pwm(75, .08)
+        try:
+            backend.open()
+            smbus.SMBus.assert_called_once_with(1)
+            assert smbus.SMBus.return_value.method_calls == []
+            backend.pwm(45, .08)
+            smbus.SMBus.return_value.write_word_data.assert_called_once_with(0x36, 22, 45)
+        finally:
+            backend.close()
+        smbus.SMBus.return_value.close.assert_called_once_with()

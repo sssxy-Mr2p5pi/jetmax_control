@@ -118,3 +118,18 @@ PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m pytest -p no:cacheprovider \
 `jetmax_joint_interfaces` 和 `jetmax_joint_nodes` 已升至 0.2.0，状态消息新增 `session_id`。
 部署前必须在参与通信的机器上重建两个包。旧版消息不能与新版混用。
 当前局部验收范围不代表整机全行程范围。末端相机外参随机械臂运动，后续定位另行处理。
+
+### Structured commands and RGB observations
+
+The four tools advertised by `upper.capabilities.get` accept one action envelope each.
+Use `joint`, the exact catalog `action_id`, and `params`. Arm amounts use integer
+raw ticks and an explicit `duration_ms`. Gripper commands use integer PWM degrees.
+Absolute commands specify a target. Delta commands need a fresh baseline from
+the same driver session. The active plugin's configured limits also apply.
+
+For vision, bind the worldstate `camera` port to the selected raw compressed RGB
+topic (for the camera 2 setup, `/camera2/image_raw/compressed`). The structured
+path returns a single fresh packet with its SHA256, source stamp, receipt time
+and observation ID, independently of object detections. Record posture, gap
+visibility and object presence in separate fields. A gripper success confirms
+only the PWM write; measured opening and contact remain unavailable.

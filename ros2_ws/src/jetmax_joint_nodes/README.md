@@ -4,6 +4,10 @@
 
 目标环境：Jetson Nano、Ubuntu 22.04、ROS 2 Humble、L4T 32.7.6。电脑上的 ROS 2 Jazzy 用于构建和离线测试。当前包不包含 EX、JEV、视觉闭环、CBF 或运动学换算。
 
+## 0.3.0 接口变更
+
+本版增加关节容差和每个 Goal 的主机单调时钟写入起止时间。消息和两个 Action 的客户端及服务端需要从同一版本重新构建。
+
 ## 0.2.0 接口变更
 
 `JointState` 新增 `session_id`：每次创建共享硬件会话时生成一个 UUID，四个节点的状态、Action 反馈及结果使用同一个值。重启节点进程会产生新值，客户端据此使旧命令基线失效，将未决命令保留为未知且不重放。它表示驱动会话，不表示硬件采样时间，也不冒充 DDS 发布者 GID。
@@ -101,53 +105,3 @@ colcon test-result --verbose
 真机启动应使用 Nano 的 Humble 环境与重新编译的原生库。`fake.yaml` 带有测试标识，真实后端拒绝加载它。真机运动前需在独立配置中填入每关节确认过的 `limits`、原始位置 `tolerance_raw` 与 `settled_ms`；缺失时可继续回读，对应关节拒绝运动。PWM2 的角度限值也需确认。运动时间协议限制为 10–30000 ms；它不是确认过的整机速度范围。
 
 本机测试不替代 Nano/Humble 构建、UART/IOCTL 兼容性、实际位置回读、并行运动及取消/停止验收。不自动部署、启用自启动或把历史整卡备份中的配置写回设备。
-
-## 初版离线验收记录
-
-2026-11-01，从项目内源码在 Ubuntu 24.04／ROS 2 Jazzy、系统 Python 3.12 下构建两个包成功。30 项用例全部通过：执行与取消逻辑21项、协议与原生查询7项、四节点 ROS Action 通信1项、跨进程 launch 与命令行取消1项。`colcon test-result` 连同4个测试组入口计为34项，错误、失败和跳过均为0。
-
-覆盖了单总线所有权、跨关节并行、同关节拒绝重复目标、取消互不影响、反馈缺失、写入超时不重试、夹爪命令与实测分离，以及正常退出。构建与测试日志保留于本机 `/tmp/jetmax_joint_project_check/`，不是运行依赖。
-
-以上为初版离线记录。后续已在 Nano 完成 Humble 构建和小范围实机检查，见下节。
-
-## 2026-11-01 真机补充验收
-
-Jazzy 与 Nano/Humble 最终各 48 个 pytest 用例通过，colcon 含 6 个测试入口计为 54 项，均无错误、失败或跳过。三个臂体关节的往返、停止等待后新 Goal 继续、底座原生取消、主动期限超时，以及 PWM2 开合已取得对应软件证据与现场确认。
-
-底座、大臂使用 1 秒期限；小臂的 1 秒测试未捕获位移，保留为未通过，经用户确认改为 2 秒后重测通过。大臂超时的现场确认因终端笔误而由聊天补录；原始记录保留。停止观察仅覆盖本次空载小范围及约 3 秒窗口，不证明永久静止或全工作空间安全。
-
-完整结果、局部配置和原始事件见迁移前主项目的 `docs/AstrEX_workingTree/jetmax_real_control/acceptance/20261101-SvhtPO/RESULT.md`。验收进程已经退出，期限注入已关闭。夹爪实测开度仍不可用，角度标定、负载任务和实机并行尚未验证。
-
-## 最小实机验收客户端
-
-`joint_acceptance` 只调用 ROS 接口，不访问 UART/GPIO/I²C。状态、Goal、Result 和现场观察追加到指定目录的 `events.jsonl`；日志中的主机接收时间不表示传感器采样时间。
-
-先在 Nano/Humble 独立工作空间构建这两个包。启动只读节点后运行：
-
-```bash
-ros2 run jetmax_joint_nodes joint_acceptance --case baseline --output-dir ./evidence
-```
-
-它等待状态就绪，再采集 60 秒；要求三个臂体关节无失效回读、静止波动不超过 3 刻度、最大接收间隔小于 250 ms。`baseline.json` 提供每关节末段位置中位数 `p0`。现场确认 `p0` 到 `p0+40` 路径后，在独立 real 配置中填写局部 limits、`tolerance_raw: 5`、`settled_ms: 400`。夹爪窗口为 45–75 命令度，仍需确认当前安装允许这段行程。
-
-现场已确认路径后，使用该配置显式启用节点控制，再逐个运行验收项。启动后先提示并等待 3 秒，然后执行首个目标；只在动作之后询问实际效果，不重复询问启动授权。未确认效果或出现异常时不会继续下一次运动：
-
-```bash
-ros2 run jetmax_joint_nodes joint_acceptance --case reach --joint arm_base --config ./acceptance.yaml --output-dir ./evidence
-ros2 run jetmax_joint_nodes joint_acceptance --case stop_wait --joint arm_base --config ./acceptance.yaml --output-dir ./evidence
-ros2 run jetmax_joint_nodes joint_acceptance --case cancel --joint arm_base --config ./acceptance.yaml --output-dir ./evidence
-```
-
-`reach` 在局部窗口运动并返回下端点；`stop_wait` 中途停止，留出 0.5 秒后观察 3 秒，确认后用新 Goal 继续；`cancel` 验证原生 Action 取消，保持停止后位置。大臂、小臂使用对应节点名。客户端始终检查未选关节的回读变化。
-
-可选 `goal_timeout_cap_s` 默认缺省或 null，仅缩短三个臂体关节从 Goal 接受起的期限，不改变运动时间、不作用于夹爪。正常测试不设置它。空闲时将验收配置改为 `goal_timeout_cap_s: 1.0`，重启节点，再运行 `--case timeout`。它提交 4 秒运动，要求捕获已写入、可分辨位移、`timeout` 结果和停止帧状态。客户端也支持经现场明确确认的 2 秒期限，用于本次小臂在 1 秒内未观察到位移后的重测；这不改变目标或运动时间。只在排队中到期不能通过运动中超时验收。完成后关闭该配置，不自动继续或恢复原目标。
-
-夹爪使用 `--case gripper`，只核对 45°打开、75°闭合的命令与现场反应。它没有物理停止或开度测量能力。`--fake-no-observer` 只能配合显式 fake 后端用于离线测试，real 后端禁止绕过现场观察。
-
-停止窗口极差上限 5 刻度、首尾半秒中位数差上限 2 刻度，只表示本次窗口的有限观察；`physical_stop_confirmed` 始终为 false。任何失败只尝试停止当前关节，不自动返回起点。
-
-## 来源
-
-`SOURCE_PROVENANCE.json` 记录提取文件及源 SHA256。位置查询 C 源码、两根方向引脚适配器和校验函数来自已有 candidate-v8 验证副本；包从源码构建原生库，不携带 `.so`。协议编解码仅提取无硬件副作用的部分。每关节状态机、总线调度和 ROS 接口为本次新增。
-
-没有复制旧 SDK 的自动回零、原控制进程全局取消状态、模型服务或 SSH 操作脚本。新包运行不依赖 `/data/shared`；历史备份与验证副本保持不变。

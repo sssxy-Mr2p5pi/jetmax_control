@@ -72,6 +72,7 @@ class RealBackend:
 
     def open(self):
         import serial
+        from smbus2 import SMBus
         from .grouped_gpio import GroupedDirectionGPIO
         # This application lock complements TIOCEXCL, including privileged peer processes.
         import hashlib
@@ -97,6 +98,7 @@ class RealBackend:
         self.query = self.library.jm_write_position_query
         self.query.argtypes = [ctypes.c_int] * 5 + [ctypes.POINTER(QueryTrace)]
         self.query.restype = ctypes.c_int
+        self.i2c = SMBus(1)
 
     def close(self):
         # This is called only after the single I/O worker has exited.
@@ -185,8 +187,7 @@ class RealBackend:
         if isinstance(target, bool) or not math.isfinite(target) or not 0 <= target <= 180:
             raise ValueError('Invalid PWM command angle')
         if self.i2c is None:
-            from smbus2 import SMBus
-            self.i2c = SMBus(1)
+            raise RuntimeError('PWM bus is not open')
         # Kernel ioctl has no Python cancellation. SharedSession bounds observation
         # and latches a fault if this call does not return in time. Never retry it.
         self.i2c.write_word_data(0x36, 22, round(target))
