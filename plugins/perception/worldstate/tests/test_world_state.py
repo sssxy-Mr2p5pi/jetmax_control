@@ -130,7 +130,11 @@ class StoreTests(Base):
                 ('joint_base', joint(), 150, 300), ('camera', image(annotated=False), 600, 1000),
                 ('yolo_json', detection(), 800, 1500), ('yolo_jpg', image(), 800, 1500)]:
             with self.subTest(port=port):
-                self.store.reset(); self.put(port, msg)
+                self.store.reset()
+                if port == 'camera':
+                    sec, ns = divmod(round(self.clock.wall() * 1e9), 10**9)
+                    msg.header.stamp = NS(sec=sec, nanosec=ns)
+                self.put(port, msg)
                 self.clock.advance(fresh)
                 self.assertEqual(self.store.sources()[port]['status'], 'ok')
                 self.clock.advance(.001)
@@ -430,7 +434,7 @@ class PluginTests(Base):
             self.assertEqual(manifest.id, 'worldstate')
             self.assertFalse(manifest.enabled_default)
             self.assertTrue(all(p['direction'] == 'subscribe' for p in manifest.ros2_ports))
-            self.assertEqual(len(manifest.ros2_ports), 7)
+            self.assertEqual({p['id'] for p in manifest.ros2_ports}, set(PORTS))
             manager._discover_plugin_dir(root, None, {})
             record = manager.records['worldstate']
             entry = manager._import_module(record)

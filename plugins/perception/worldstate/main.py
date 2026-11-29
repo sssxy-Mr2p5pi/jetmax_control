@@ -16,7 +16,11 @@ class Plugin:
 
     def __init__(self, context):
         self.context = context
-        self.store = WorldStateStore()
+        config = getattr(context, 'config', None) or {}
+        self.store = WorldStateStore(sensor_origin=config.get('sensor_origin', 'unknown'),
+                                     use_sim_time=config.get('use_sim_time', False),
+                                     pairing_window_ms=config.get('pairing_window_ms', 100),
+                                     source_clock_domains=config.get('source_clock_domains'))
         self.adapter = D04Adapter(self.store)
         self._handles = {}
         self._active = False
@@ -107,7 +111,9 @@ class Plugin:
     def on_worker_step(self):
         if not self._active:
             return
-        for port in PORTS:
+        # A simulated time rewind starts a new session before samples from this tick.
+        ordered_ports = ('clock', *(p for p in PORTS if p != 'clock'))
+        for port in ordered_ports:
             handle = self._handles.get(port)
             if handle is None:
                 self.store.fail(port, 'subscription_unavailable')
@@ -156,6 +162,9 @@ class Plugin:
 
     def latest_jpeg(self):
         return self.store.latest_jpeg()
+
+    def capture_observation(self):
+        return self.store.capture_observation()
 
     def observations(self):
         return self.adapter.snapshot()
