@@ -151,6 +151,9 @@ class Plugin:
     def sources(self):
         return self.store.sources()
 
+    def raw_frame(self):
+        return self.store.raw_frame() if self._active else None
+
     def latest_jpeg(self):
         return self.store.latest_jpeg()
 

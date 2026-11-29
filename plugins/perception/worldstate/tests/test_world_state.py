@@ -81,6 +81,23 @@ class Base(unittest.TestCase):
 
 
 class StoreTests(Base):
+    def test_fresh_raw_evidence_without_yolo_and_stale_source_rejection(self):
+        import hashlib
+        frame = image(1)
+        frame.header.stamp = NS(sec=int(self.clock.wall()), nanosec=0)
+        self.put('camera', frame)
+        observation, meta, jpeg = self.store.raw_frame()
+        self.assertEqual(jpeg, bytes(frame.data))
+        self.assertEqual(meta['sha256'], hashlib.sha256(jpeg).hexdigest())
+        self.assertEqual(observation['observation_id'], meta['observation_id'])
+        self.assertEqual(observation['source_epoch'], meta['source_epoch'])
+        self.assertEqual(meta['received_monotonic_ns'], self.clock.now())
+        self.clock.advance(601)
+        self.assertIsNone(self.store.raw_frame())
+        frame.header.stamp.sec -= 1
+        self.put('camera', frame)
+        self.assertIsNone(self.store.raw_frame())
+
     def test_empty_and_optional_radar(self):
         self.assertIsNone(self.store.snapshot())
         self.assertEqual(self.store.sources()['scan']['status'], 'missing')
