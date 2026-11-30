@@ -102,7 +102,10 @@ def parse_detection(message, camera):
     objects = value.get('objects')
     if not isinstance(objects, dict):
         raise ValueError('objects_not_dictionary')
-    result['truncated'] = len(objects) > OBJECT_LIMIT
+    upstream_truncated = value.get('truncated', False)
+    if type(upstream_truncated) is not bool:
+        raise ValueError('invalid_detection_truncated_flag')
+    result['truncated'] = upstream_truncated or len(objects) > OBJECT_LIMIT
     for index, key in enumerate(sorted(objects)[:OBJECT_LIMIT]):
         text(key, 'source_object_id')
         obj = objects[key]
