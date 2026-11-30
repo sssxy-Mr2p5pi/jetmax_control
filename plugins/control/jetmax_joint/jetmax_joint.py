@@ -48,6 +48,32 @@ def valid_session_id(value):
             and all(c in '0123456789abcdef' for c in value))
 
 
+class ScopedJointResult:
+    """Poll and cancel only the reference returned for this parent's joint segment."""
+    def __init__(self, client, ref):
+        self.client, self.ref = client, ref
+        self.latest = None
+
+    def snapshot(self):
+        self.latest = self.client.get_result(self.ref)
+        goal_id = self.ref.get("goal_id") if isinstance(self.ref,dict) else getattr(self.ref,"goal_id",None)
+        if not goal_id:
+            return {"state":"unknown","goal_id":""}
+        if self.latest is None:
+            return {"state":"pending","goal_id":goal_id}
+        if self.latest.get("goal_id", goal_id) != goal_id:
+            return {"state":"unknown","goal_id":goal_id}
+        state = self.latest.get("status","unknown")
+        return dict(state=state, goal_id=goal_id, accepted=self.latest.get("accepted", state=="succeeded"),
+                    result_status=self.latest.get("result_status",4 if state=="succeeded" else None))
+
+    def result(self):
+        return self.latest.get("result") if self.latest else None
+
+    def cancel(self):
+        return self.client.cancel(self.ref)
+
+
 @dataclass
 class Execution:
     command: dict
@@ -96,8 +122,10 @@ class JetMaxJointPlugin:
                     or any(type(v) is not int or not 0 <= v <= top for v in limits)
                     or limits[0] >= limits[1]):
                 raise ValueError('limits must be an ordered pair of integer raw ticks/PWM degrees')
-        self.clients = {j: context.ros.action_client(j + '_move') for j in JOINTS}
-        self.stops = {j: context.ros.service_client(j + '_stop') for j in JOINTS}
+        self.clients = ({j: context.ros.action_client(j + '_move') for j in JOINTS}
+                        if callable(getattr(context.ros, 'action_client', None)) else {})
+        self.stops = ({j: context.ros.service_client(j + '_stop') for j in JOINTS}
+                      if self.backend == 'fake' and callable(getattr(context.ros, 'service_client', None)) else {})
         self.inboxes = {j: context.ros.subscribe(j + '_state') for j in JOINTS}
         self.states = {}
         self.active = {}
@@ -108,6 +136,33 @@ class JetMaxJointPlugin:
         self.observation_seq = {j: 0 for j in JOINTS}
         self.driver_session_id = None
         self.retired_sessions = set()
+
+    def jetmax_port_facts(self, action_id):
+        from astrbot_ex.jetmax_language.owners import port_facts
+        from astrbot_ex.jetmax_language.registry import Registry
+        return port_facts(self.context, Registry.load().freeze().actions[action_id], self.enabled)
+
+    def evaluate_step(self, binding, reading, physical):
+        action = binding["action_id"]
+        joint = next((j for j,aid in ACTION_IDS.items() if aid == action),None)
+        state = reading.snapshot.get("joints",{}).get(joint,{})
+        measured = state.get("position_raw") or {}
+        tolerance = state.get("tolerance_raw")
+        if isinstance(tolerance,dict):
+            tolerance = tolerance.get("value")
+        configured = physical.get("verification_profile",{}).get("arm_raw",{}).get("tolerance_raw")
+        checks = {}
+        if (joint != "gripper" and state.get("feedback_valid") is True and measured.get("state")=="measured"
+                and type(tolerance) is int and tolerance>=0 and finite(configured) and configured>=0):
+            checks["fresh_joint_measurement"] = True
+            checks["target_within_tolerance"] = abs(measured["value"]-binding["params"]["target_raw"])<=min(configured,tolerance)
+        if joint == "gripper" and state.get("abi_status") == "fields_valid":
+            written = state.get("last_written_deg") or {}
+            target = physical.get("details",{}).get("commanded_target")
+            if written.get("state") == "command" and type(target) in (int,float):
+                checks["command_written"] = state.get("command_written") is True
+                checks["pwm_command_matches"] = written.get("value") == round(target)
+        return dict(terminal_event_id=physical["event_id"],checks=checks)
 
     def _state(self, joint, now=None):
         item = self.states.get(joint)
@@ -155,6 +210,13 @@ class JetMaxJointPlugin:
             if (not self.enabled or self.fault or joint in self.active
                     or command['command_id'] in self.seen):
                 return {'status': 'rejected', 'reason': 'disabled_busy_faulted_or_duplicate'}
+            if self.backend == "real" and (joint not in self.clients or not callable(getattr(self.context.actions,"parent_scope",None))):
+                return {"status":"rejected","reason":"upstream_b03_required"}
+            if self.backend == "real":
+                try:
+                    self.context.jetmax_execution(command)["check_handoff"]()
+                except (ValueError, LookupError, RuntimeError, AttributeError) as exc:
+                    return {"status":"rejected", "reason":str(exc)[:128]}
             if not self._fresh(joint, now):
                 return {'status': 'rejected', 'reason': 'state_unavailable_or_stale'}
             state, _, epoch = self.states[joint]
@@ -220,7 +282,7 @@ class JetMaxJointPlugin:
             for entry in self.active.values():
                 self._request_stop(entry, 'environment_deactivating')
                 # This hook has the framework's stop token; do not defer it.
-                if entry.op is not None and entry.joint != 'gripper' and entry.stop_call is None:
+                if self.backend != 'real' and entry.op is not None and entry.joint != 'gripper' and entry.stop_call is None:
                     entry.stop_call = self.stops[entry.joint].call(self.stops[entry.joint].new_request())
 
     def on_unload(self):
@@ -237,6 +299,8 @@ class JetMaxJointPlugin:
                    'task_success_verified': False, 'physical_stop_confirmed': False,
                    'cancel_requested_monotonic_ns': entry.stop_requested_ns or None,
                    'observation': observation or self._state(entry.joint)}
+        details['commanded_target'] = entry.target
+        details['verification_sources'] = ['joint_' + entry.joint.removeprefix('arm_')]
         if entry.observation is not None:
             details['stop_window'] = entry.observation
         if status != 'running':
@@ -387,8 +451,7 @@ class JetMaxJointPlugin:
         entry.observation = report
         if report.get('eligible'):
             reference = 'stop_window:' + entry.command['command_id'] + ':' + uuid.uuid4().hex
-            entry.proof = StopEvidence(entry.command['command_id'], True, 'stop_window', reference,
-                                       scope={'load': 'unloaded', 'window_ms': 3000, 'range_raw': 5})
+            entry.proof = StopEvidence(entry.command['command_id'], True, 'stop_window', reference)
             self._report(entry, 'canceled' if entry.external_cancel else 'failed',
                          entry.cancel_reason, observation=self._state(entry.joint, now))
 
@@ -414,7 +477,14 @@ class JetMaxJointPlugin:
                 else:
                     goal.target_raw = entry.target
                     goal.duration_ms = entry.command['params']['duration_ms']
-                entry.op = client.send_goal(goal)
+                if self.backend == "real":
+                    scope = self.context.actions.parent_scope(entry.command["command_id"])
+                    if scope is None:
+                        raise ValueError("missing_parent_scope")
+                    ref = client.send_goal(scope,"joint-1",goal,entry.deadline_ns)
+                    entry.op = ref if callable(getattr(ref, "snapshot", None)) else ScopedJointResult(client, ref)
+                else:
+                    entry.op = client.send_goal(goal)
             except Exception:
                 # A native call may already have crossed the transport boundary.
                 self._report(entry, 'unknown', 'goal_submission_uncertain')
@@ -480,7 +550,7 @@ class JetMaxJointPlugin:
         if entry.cancel_reason:
             # Once accepted, explicit STOP is scoped to the owned joint. The
             # response must echo our Goal before its state can count as evidence.
-            if (entry.joint != 'gripper' and snap.get('accepted') is True
+            if (self.backend != 'real' and entry.joint != 'gripper' and snap.get('accepted') is True
                     and entry.stop_call is None and entry.stop_window is None):
                 entry.stop_call = self.stops[entry.joint].call(self.stops[entry.joint].new_request())
             if entry.stop_call is not None:

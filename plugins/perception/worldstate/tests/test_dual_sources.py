@@ -206,34 +206,22 @@ class DualSourceTests(Base):
         self.assertEqual(set(current['images']), {'camera2'})
         self.assertFalse(self.put('camera', image(), generation=1))
 
-    def test_provider_reads_the_plugins_atomic_capture_and_links_a_new_posterior(self):
-        from astrbot_ex.jetmax_observation.provider import ObservationProvider
-        from astrbot_ex.jetmax_observation.models import ObservationUnavailable
-        from astrbot_ex.jetmax_observation.target_refs import resolve_target
-        from plugins.perception.worldstate.main import Plugin
-
-        plugin = Plugin(NS(config={'sensor_origin': 'fake'}))
-        plugin.store = self.store
-        self.put('yolo_json', detection())
-        self.put('camera', image())
-        with tempfile.TemporaryDirectory() as root:
-            provider = ObservationProvider(root, plugin.capture_observation, monotonic_ns=self.clock.now,
-                                           wall_time=self.clock.wall)
-            first = provider.capture('task', 'step', {'required_sources': ['camera', 'yolo_json']})
-            ref = first.snapshot['cameras']['camera1']['objects'][0]['target_ref']
-            obj = resolve_target(first.snapshot, ref, camera_id='camera1', source_epoch=ref['source_epoch'])
-            self.assertEqual(obj['label'], 'cup')
-            self.clock.advance(1)
-            terminal_ns = self.clock.now()
-            policy = dict(terminal_snapshot_id='terminal-test', terminal_bundle_id=first.bundle_id,
-                          generation=first.generation, t_done_ns=terminal_ns, required_sources=['camera'])
-            with self.assertRaises(ObservationUnavailable):
-                provider.capture_after_terminal('task', 'step', **policy)
-            self.put('camera', image(2, body=b'\xff\xd8after\xff\xd9'))
-            after = provider.capture_after_terminal('task', 'step', **policy)
-            self.assertNotEqual(after.bundle_id, first.bundle_id)
-            self.assertEqual(provider.images(first.bundle_id)['camera1'], image().data)
-            self.assertNotEqual(provider.images(after.bundle_id), provider.images(first.bundle_id))
+    def test_real_reading_pairs_frames_and_requires_post_terminal_receipts(self):
+        from astrbot_ex.jetmax_language.live import LiveObservations, ObservationUnavailable
+        self.store.sensor_origin = "real"
+        self.put("yolo_json", detection())
+        self.put("camera", image())
+        source = LiveObservations(self.store.capture_observation, self.clock.now)
+        before = source.read()
+        self.assertEqual(before.snapshot["cameras"]["camera1"]["objects"][0]["label"], "cup")
+        self.clock.advance(1)
+        fence = self.clock.now()
+        with self.assertRaises(ObservationUnavailable):
+            source.after(before, "terminal-event", fence, ["camera"])
+        self.put("camera", image(2, body=b'\xff\xd8after\xff\xd9'))
+        after = source.after(before, "terminal-event", fence, ["camera"])
+        self.assertNotEqual(before.images["camera1"], after.images["camera1"])
+        self.assertEqual(after.snapshot["cameras"]["camera1"]["raw"]["pairing"], "unpaired")
 
     def test_raw_header_age_and_per_binding_clock_domain(self):
         old = image()

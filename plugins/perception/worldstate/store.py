@@ -399,6 +399,20 @@ class WorldStateStore:
                 data = fresh(port)
                 return data['value'] if data else None
 
+            if self.sensor_origin == "real":
+                for port, name in JOINT_PORTS.items():
+                    joint = joints[name]
+                    unusable = (health[port]["status"] != "ok" or joint["abi_status"] != "fields_valid"
+                                or joint.get("sensor_origin") != "real")
+                    if unusable:
+                        joint["feedback_valid"] = False
+                        if name != "gripper":
+                            joint["position_raw"] = dict(state="unknown", value=None,
+                                reason=joint.get("feedback_reason") or "invalid_or_missing_joint_feedback")
+                    for fact in joint.values():
+                        if isinstance(fact, dict) and fact.get("state") in ("unknown","unsupported"):
+                            fact["value"] = None
+
             # Preserve the original camera1 projection and its stale interval.
             det = self._slots['yolo_json']
             objects = []

@@ -272,7 +272,8 @@ def test_arm_cancel_waits_for_full_three_second_window_of_distinct_reads(rig):
     rig.settled()
     snap = rig.snapshot()
     assert snap.status == 'canceled' and not snap.held_resources
-    assert snap.details['stop_evidence']['scope'] == {'load': 'unloaded', 'window_ms': 3000, 'range_raw': 5}
+    assert snap.details['stop_evidence']['source'] == 'stop_window'
+    assert snap.details['stop_window']['scope'] == {'load': 'unloaded', 'window_ms': 3000, 'range_raw': 5}
     assert snap.details['stop_window']['sample_count'] == 30
     assert snap.details['physical_stop_confirmed'] is False
 
