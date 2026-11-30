@@ -213,6 +213,7 @@ class StoreTests(Base):
         self.put('yolo_json', detection(objects=objects))
         self.assertEqual(len(self.obs()['data']['objects']), 64)
         self.assertTrue(self.obs()['data']['truncated'])
+        self.assertFalse(self.store.snapshot()['cameras']['camera1']['detections_complete'])
     def test_nonfinite_duplicate_keys_and_oversized_json_rejected(self):
         for payload in ['{"a":1,"a":2}', '{"x":NaN}', 'x' * 65537]:
             self.assertFalse(self.put('yolo_json', NS(data=payload)))

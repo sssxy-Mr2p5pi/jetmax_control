@@ -39,6 +39,7 @@ def camera_summary(camera, slots, sources, pairing_window_ms):
             objects.append({**obj, 'target_ref': target})
     return dict(camera_id=camera, source_epoch=detection.epoch or None,
                 detection_port=det_port, raw_port=raw_port, annotation_port=ann_port,
+                detections_complete=bool(data and data['status'] == 'ok' and not data['truncated']),
                 stream_id=data['stream_id'] if data else None,
                 frame_id=data['frame_id'] if data else None, objects=objects,
                 raw=describe(raw_port), annotated=describe(ann_port))
