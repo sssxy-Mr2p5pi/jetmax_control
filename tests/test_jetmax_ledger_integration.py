@@ -34,7 +34,7 @@ class Operation:
         self.cancels = 0
 
     def snapshot(self):
-        return dict(self.data)
+        return dict(self.data, durable_outcome="succeeded" if self.data.get("result_status")==4 else None)
 
     def result(self):
         return self.body
@@ -54,7 +54,9 @@ class Client:
     def new_goal(self):
         return SimpleNamespace()
 
-    def send_goal(self, goal):
+    def send_controlled_goal(self, request):
+        assert request.parent_authorization.port_id == self.joint + "_move"
+        goal = request.goal
         self.calls.append(copy.deepcopy(vars(goal)))
         self.op = Operation(self.joint + "-" + str(len(self.calls)))
         if self.queued:
@@ -116,7 +118,9 @@ class JetMaxLedgerIntegrationTests(unittest.TestCase):
             config={"joint_control": {"enabled": True, "backend": "fake", "load": "unloaded",
                                       "limits": {joint: ([0, 89] if joint == "gripper" else [0, 1000])
                                                  for joint in JOINTS}}},
-            ros=self.transport, actions=api))
+            ros=self.transport, actions=SimpleNamespace(report=api.report,
+                request_parent_authorization=lambda cid, port: SimpleNamespace(
+                    port_id=port, session_id="session", expires_monotonic_ns=self.now+10_000_000_000))))
         self.actor = PluginActor(self.plugin)
         self.actor.start()
         self.addCleanup(self.close)

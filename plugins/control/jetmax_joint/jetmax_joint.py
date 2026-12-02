@@ -8,7 +8,6 @@ import copy
 import math
 import threading
 import time
-import uuid
 from collections import deque
 from dataclasses import dataclass
 
@@ -33,6 +32,9 @@ def state_dict(message):
         return copy.deepcopy(message)
     result = {key: getattr(message, key) for key in STATE_FIELDS}
     result['session_id'] = getattr(message, 'session_id', '')
+    for key in ('tolerance_raw', 'write_started_ns', 'write_finished_ns'):
+        if hasattr(message, key):
+            result[key] = getattr(message, key)
     for key in ('published_at', 'received_at'):
         stamp = getattr(message, key)
         result[key] = {'sec': stamp.sec, 'nanosec': stamp.nanosec}
@@ -48,32 +50,6 @@ def valid_session_id(value):
             and all(c in '0123456789abcdef' for c in value))
 
 
-class ScopedJointResult:
-    """Poll and cancel only the reference returned for this parent's joint segment."""
-    def __init__(self, client, ref):
-        self.client, self.ref = client, ref
-        self.latest = None
-
-    def snapshot(self):
-        self.latest = self.client.get_result(self.ref)
-        goal_id = self.ref.get("goal_id") if isinstance(self.ref,dict) else getattr(self.ref,"goal_id",None)
-        if not goal_id:
-            return {"state":"unknown","goal_id":""}
-        if self.latest is None:
-            return {"state":"pending","goal_id":goal_id}
-        if self.latest.get("goal_id", goal_id) != goal_id:
-            return {"state":"unknown","goal_id":goal_id}
-        state = self.latest.get("status","unknown")
-        return dict(state=state, goal_id=goal_id, accepted=self.latest.get("accepted", state=="succeeded"),
-                    result_status=self.latest.get("result_status",4 if state=="succeeded" else None))
-
-    def result(self):
-        return self.latest.get("result") if self.latest else None
-
-    def cancel(self):
-        return self.client.cancel(self.ref)
-
-
 @dataclass
 class Execution:
     command: dict
@@ -83,7 +59,6 @@ class Execution:
     deadline_ns: int
     session_id: str = ''
     op: object = None
-    stop_call: object = None
     cancel_reason: str = ''
     external_cancel: bool = False
     stop_requested_ns: int = 0
@@ -124,8 +99,6 @@ class JetMaxJointPlugin:
                 raise ValueError('limits must be an ordered pair of integer raw ticks/PWM degrees')
         self.clients = ({j: context.ros.action_client(j + '_move') for j in JOINTS}
                         if callable(getattr(context.ros, 'action_client', None)) else {})
-        self.stops = ({j: context.ros.service_client(j + '_stop') for j in JOINTS}
-                      if self.backend == 'fake' and callable(getattr(context.ros, 'service_client', None)) else {})
         self.inboxes = {j: context.ros.subscribe(j + '_state') for j in JOINTS}
         self.states = {}
         self.active = {}
@@ -138,9 +111,13 @@ class JetMaxJointPlugin:
         self.retired_sessions = set()
 
     def jetmax_port_facts(self, action_id):
-        from astrbot_ex.jetmax_language.owners import port_facts
         from astrbot_ex.jetmax_language.registry import Registry
-        return port_facts(self.context, Registry.load().freeze().actions[action_id], self.enabled)
+        return self.jetmax_port_facts_for_entry(Registry.load().freeze().actions[action_id])
+
+    def jetmax_port_facts_for_entry(self, entry):
+        from astrbot_ex.jetmax_language.owners import port_facts
+        return port_facts(self.context, entry, self.enabled,
+                          {j + "_move": client for j, client in self.clients.items()})
 
     def evaluate_step(self, binding, reading, physical):
         action = binding["action_id"]
@@ -210,8 +187,8 @@ class JetMaxJointPlugin:
             if (not self.enabled or self.fault or joint in self.active
                     or command['command_id'] in self.seen):
                 return {'status': 'rejected', 'reason': 'disabled_busy_faulted_or_duplicate'}
-            if self.backend == "real" and (joint not in self.clients or not callable(getattr(self.context.actions,"parent_scope",None))):
-                return {"status":"rejected","reason":"upstream_b03_required"}
+            if joint not in self.clients or not callable(getattr(self.context.actions,"request_parent_authorization",None)):
+                return {"status":"rejected","reason":"controlled_action_unavailable"}
             if self.backend == "real":
                 try:
                     self.context.jetmax_execution(command)["check_handoff"]()
@@ -281,9 +258,6 @@ class JetMaxJointPlugin:
         with self.lock:
             for entry in self.active.values():
                 self._request_stop(entry, 'environment_deactivating')
-                # This hook has the framework's stop token; do not defer it.
-                if self.backend != 'real' and entry.op is not None and entry.joint != 'gripper' and entry.stop_call is None:
-                    entry.stop_call = self.stops[entry.joint].call(self.stops[entry.joint].new_request())
 
     def on_unload(self):
         if self.active:
@@ -432,7 +406,7 @@ class JetMaxJointPlugin:
             return
         if state == 'withdrawn_before_write':
             entry.proof = StopEvidence(entry.command['command_id'], True, 'command_withdrawn',
-                                       'ros_goal:' + entry.op.snapshot()['goal_id'])
+                                       entry.op.snapshot()['goal_id'])
             self._report(entry, 'canceled' if entry.external_cancel else 'failed', entry.cancel_reason)
             return
         if entry.joint == 'gripper':
@@ -450,8 +424,8 @@ class JetMaxJointPlugin:
         report = entry.stop_window.report(now)
         entry.observation = report
         if report.get('eligible'):
-            reference = 'stop_window:' + entry.command['command_id'] + ':' + uuid.uuid4().hex
-            entry.proof = StopEvidence(entry.command['command_id'], True, 'stop_window', reference)
+            reference = entry.op.snapshot()['goal_id']
+            entry.proof = StopEvidence(entry.command['command_id'], True, 'stop_window', reference, report['scope'])
             self._report(entry, 'canceled' if entry.external_cancel else 'failed',
                          entry.cancel_reason, observation=self._state(entry.joint, now))
 
@@ -477,14 +451,9 @@ class JetMaxJointPlugin:
                 else:
                     goal.target_raw = entry.target
                     goal.duration_ms = entry.command['params']['duration_ms']
-                if self.backend == "real":
-                    scope = self.context.actions.parent_scope(entry.command["command_id"])
-                    if scope is None:
-                        raise ValueError("missing_parent_scope")
-                    ref = client.send_goal(scope,"joint-1",goal,entry.deadline_ns)
-                    entry.op = ref if callable(getattr(ref, "snapshot", None)) else ScopedJointResult(client, ref)
-                else:
-                    entry.op = client.send_goal(goal)
+                from astrbot_ex.jetmax_language.owners import send_segment
+                entry.op = send_segment(self.context, client, entry.command["command_id"],
+                                        entry.joint + "_move", "joint-1", goal, entry.deadline_ns)
             except Exception:
                 # A native call may already have crossed the transport boundary.
                 self._report(entry, 'unknown', 'goal_submission_uncertain')
@@ -493,7 +462,7 @@ class JetMaxJointPlugin:
         if (snap.get('submitted') is False
                 and snap['state'] in ('canceled', 'rejected', 'expired', 'unavailable')):
             entry.proof = StopEvidence(entry.command['command_id'], True,
-                                       'no_command_submitted', 'transport:' + snap['goal_id'])
+                                       'no_command_submitted', snap['goal_id'])
             self._report(entry, 'canceled' if entry.external_cancel else 'failed',
                          entry.cancel_reason or 'goal_not_submitted')
             return
@@ -503,7 +472,7 @@ class JetMaxJointPlugin:
             return
         if snap['state'] == 'rejected' and snap.get('accepted') is False:
             entry.proof = StopEvidence(entry.command['command_id'], True, 'ros_goal_rejected',
-                                       'ros_goal:' + snap['goal_id'])
+                                       snap['goal_id'])
             self._report(entry, 'failed', 'hardware_goal_rejected')
             return
         if snap.get('accepted') is True and not entry.running_reported:
@@ -511,6 +480,10 @@ class JetMaxJointPlugin:
             entry.running_reported = True
         body = entry.op.result()
         if body is not None:
+            if snap.get("result_status") == 4 and snap.get("durable_outcome") != "succeeded":
+                if now >= entry.deadline_ns:
+                    self._report(entry, 'unknown', 'durable_result_unavailable')
+                return
             final = state_dict(body.final_state)
             if (final.get('goal_id') != snap['goal_id'] or final.get('joint') != entry.joint
                     or final.get('session_id') != entry.session_id):
@@ -548,16 +521,6 @@ class JetMaxJointPlugin:
         if not self._fresh(entry.joint, now) and not entry.cancel_reason:
             self._request_stop(entry, 'feedback_lost')
         if entry.cancel_reason:
-            # Once accepted, explicit STOP is scoped to the owned joint. The
-            # response must echo our Goal before its state can count as evidence.
-            if (self.backend != 'real' and entry.joint != 'gripper' and snap.get('accepted') is True
-                    and entry.stop_call is None and entry.stop_window is None):
-                entry.stop_call = self.stops[entry.joint].call(self.stops[entry.joint].new_request())
-            if entry.stop_call is not None:
-                response = entry.stop_call.result()
-                if response is not None and response.goal_id != snap['goal_id']:
-                    self._report(entry, 'unknown', 'stop_goal_mismatch')
-                    return
             item = self.states.get(entry.joint)
             if item and item[0].get('goal_id') == snap['goal_id'] and self._fresh(entry.joint, now):
                 self._stop_result(entry, item[0], now)

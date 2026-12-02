@@ -268,6 +268,18 @@
           "max_age_ms": 200,
           "max_message_bytes": 32768,
           "max_bytes": 32768
+        },
+        "controlled": {
+          "enabled": true,
+          "actions": {
+            "jetmax_navigation.navigate_to_pose.v1": [
+              "jetmax.arm_base",
+              "jetmax.arm_shoulder",
+              "jetmax.arm_elbow",
+              "jetmax.gripper",
+              "jetmax.chassis"
+            ]
+          }
         }
       }
     ]
