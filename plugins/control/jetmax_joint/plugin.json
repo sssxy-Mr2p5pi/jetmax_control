@@ -248,6 +248,14 @@
           "max_age_ms": 200,
           "max_message_bytes": 32768,
           "max_bytes": 32768
+        },
+        "controlled": {
+          "enabled": true,
+          "actions": {
+            "jetmax_joint.arm_base.move_raw.v1": [
+              "jetmax.arm_base"
+            ]
+          }
         }
       },
       {
@@ -303,6 +311,14 @@
           "max_age_ms": 200,
           "max_message_bytes": 32768,
           "max_bytes": 32768
+        },
+        "controlled": {
+          "enabled": true,
+          "actions": {
+            "jetmax_joint.arm_shoulder.move_raw.v1": [
+              "jetmax.arm_shoulder"
+            ]
+          }
         }
       },
       {
@@ -358,6 +374,14 @@
           "max_age_ms": 200,
           "max_message_bytes": 32768,
           "max_bytes": 32768
+        },
+        "controlled": {
+          "enabled": true,
+          "actions": {
+            "jetmax_joint.arm_elbow.move_raw.v1": [
+              "jetmax.arm_elbow"
+            ]
+          }
         }
       },
       {
@@ -413,6 +437,14 @@
           "max_age_ms": 200,
           "max_message_bytes": 32768,
           "max_bytes": 32768
+        },
+        "controlled": {
+          "enabled": true,
+          "actions": {
+            "jetmax_joint.gripper.set_angle.v1": [
+              "jetmax.gripper"
+            ]
+          }
         }
       },
       {

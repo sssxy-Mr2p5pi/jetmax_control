@@ -17,6 +17,20 @@ class JointPrimitiveProvider:
         self.registry = registry
         self.catalog = catalog()
 
+    def bind_structured(self, action):
+        if not isinstance(action,dict) or set(action)!={"joint","action_id","params"}:
+            raise ValueError("invalid_structured_joint")
+        entry = next((row for row in self.catalog["actions"] if row["joint"] == action["joint"]
+                      and row["action_id"] == action["action_id"]),None)
+        params = action["params"]
+        if entry is None or not isinstance(params,dict):
+            raise ValueError("invalid_structured_joint")
+        mode = params.get("mode")
+        fields = entry["required_by_mode"].get(mode) if isinstance(mode,str) else None
+        if not fields or set(params) != {"mode", *fields} or any(type(params[k]) is not int for k in fields):
+            raise ValueError("invalid_structured_joint_parameters")
+        return dict(state="ready", **copy.deepcopy(action))
+
     def _observations(self):
         names = ['jetmax_joint.' + joint for joint in ('arm_base', 'arm_shoulder', 'arm_elbow', 'gripper')]
         return self.observations.snapshot(names)

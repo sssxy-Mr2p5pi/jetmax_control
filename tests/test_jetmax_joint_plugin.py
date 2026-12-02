@@ -44,7 +44,7 @@ class Operation:
         self.cancel_count = 0
 
     def snapshot(self):
-        return dict(self.info)
+        return dict(self.info, durable_outcome="succeeded" if self.info.get("result_status")==4 else None)
 
     def result(self):
         return self.body
@@ -63,7 +63,9 @@ class ActionClient:
     def new_goal(self):
         return SimpleNamespace()
 
-    def send_goal(self, goal):
+    def send_controlled_goal(self, request):
+        assert request.segment_id == "joint-1" and request.parent_authorization.port == self.joint + "_move"
+        goal = request.goal
         self.sent.append(deepcopy(vars(goal)))
         op = Operation(f'ros-{self.joint}-{len(self.sent)}')
         self.operations.append(op)
@@ -111,6 +113,9 @@ class Ports:
 class Reports:
     def __init__(self, ledger):
         self.ledger, self.rows, self.futures = ledger, [], []
+
+    def request_parent_authorization(self, command_id, port):
+        return SimpleNamespace(port=port, session_id="session1", expires_monotonic_ns=10**18)
 
     def report(self, command_id, status, **kwargs):
         self.rows.append((command_id, status, kwargs))
@@ -272,7 +277,8 @@ def test_arm_cancel_waits_for_full_three_second_window_of_distinct_reads(rig):
     rig.settled()
     snap = rig.snapshot()
     assert snap.status == 'canceled' and not snap.held_resources
-    assert snap.details['stop_evidence']['scope'] == {'load': 'unloaded', 'window_ms': 3000, 'range_raw': 5}
+    assert snap.details['stop_evidence']['source'] == 'stop_window'
+    assert snap.details['stop_window']['scope'] == {'load': 'unloaded', 'window_ms': 3000, 'range_raw': 5}
     assert snap.details['stop_window']['sample_count'] == 30
     assert snap.details['physical_stop_confirmed'] is False
 
@@ -492,13 +498,13 @@ def test_feedback_stale_after_admission_withdraws_before_submission(rig):
 
 def test_goal_submit_exception_after_possible_send_is_unknown_without_retry(rig):
     client = rig.ports.clients['arm_base']
-    original = client.send_goal
+    original = client.send_controlled_goal
 
     def sent_then_lost(goal):
         original(goal)
         raise ConnectionError('response lost after send')
 
-    client.send_goal = sent_then_lost
+    client.send_controlled_goal = sent_then_lost
     rig.start()
     rig.settled()
     for _ in range(3):
