@@ -92,7 +92,7 @@ class JetMaxJointPlugin:
                 raise ValueError('unknown joint limit')
             if limits is None:
                 continue
-            top = 89 if joint == 'gripper' else 1000
+            top = 90 if joint == 'gripper' else 1000
             if (not isinstance(limits, list) or len(limits) != 2
                     or any(type(v) is not int or not 0 <= v <= top for v in limits)
                     or limits[0] >= limits[1]):

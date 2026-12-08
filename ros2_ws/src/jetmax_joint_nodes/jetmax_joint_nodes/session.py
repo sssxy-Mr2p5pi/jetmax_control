@@ -90,6 +90,7 @@ class Joint:
         self.target = None
         self.written = False
         self.last_written_deg = float('nan')
+        self.write_started_ns = self.write_finished_ns = 0
         self.stop_state = 'not_requested'
         self.stop_pending = False
         self.error = ''
@@ -171,6 +172,7 @@ class SharedSession:
             joint.goal_id = op.goal_id
             joint.target = target
             joint.written = False
+            joint.write_started_ns = joint.write_finished_ns = 0
             joint.stop_state = 'not_requested'
             joint.error = ''
             return op
@@ -259,7 +261,10 @@ class SharedSession:
         with self.lock:
             j = self.joints[name]
             arm = name != 'gripper'
-            return dict(session_id=self.session_id, joint=name, backend=self.backend.kind, phase=j.phase, goal_id=j.goal_id,
+            tolerance = self.cfg['joints'][name].get('tolerance_raw')
+            return dict(tolerance_raw=tolerance if tolerance is not None else -1,
+                        write_started_ns=j.write_started_ns, write_finished_ns=j.write_finished_ns,
+                        session_id=self.session_id, joint=name, backend=self.backend.kind, phase=j.phase, goal_id=j.goal_id,
                         control_enabled=self.control_enabled and not self.fault and not self.closing,
                         motion_configured=self.configured(name), feedback_valid=self._valid(j),
                         position_raw=j.value if j.value is not None else 0,
@@ -333,7 +338,7 @@ class SharedSession:
             self._perform(*task)
 
     def _perform(self, kind, item):
-        started = time.monotonic()
+        started_ns = time.monotonic_ns()
         error, value = None, None
         try:
             if kind == 'read':
@@ -345,15 +350,17 @@ class SharedSession:
                 self.backend.pwm(item.target, self.cfg['io_timeout_s'])
             else:
                 self.backend.move(JOINT_IDS[item.joint], item.target, item.duration_ms, self.cfg['io_timeout_s'])
-            if time.monotonic() - started > self.cfg['io_timeout_s']:
+            finished_ns = time.monotonic_ns()
+            if finished_ns - started_ns > self.cfg['io_timeout_s'] * 1e9:
                 raise TimeoutError('I/O returned after deadline; outcome uncertain')
         except Exception as exc:
+            finished_ns = time.monotonic_ns()
             error = exc
         with self.lock:
             self.inflight = None
             if kind == 'read':
                 joint = self.joints[item]
-                joint.query_ms = (time.monotonic() - started) * 1000
+                joint.query_ms = (finished_ns - started_ns) / 1e6
                 op = joint.active
                 if error:
                     joint.valid = False
@@ -392,6 +399,7 @@ class SharedSession:
             else:
                 op = item
                 joint = self.joints[op.joint]
+                joint.write_started_ns, joint.write_finished_ns = started_ns, finished_ns
                 if error:
                     self._latch_fault('Motion write outcome uncertain: ' + str(error))
                     return
