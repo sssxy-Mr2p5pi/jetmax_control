@@ -6,3 +6,7 @@ build/
 install/
 log/
 .env
+/experiments/archive/
+/experiments/runs/
+/experiments/private/
+/experiments/models/

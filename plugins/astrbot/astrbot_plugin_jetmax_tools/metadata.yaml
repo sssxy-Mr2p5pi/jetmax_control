@@ -1,0 +1,5 @@
+name: astrbot_plugin_jetmax_tools
+display_name: JetMax 关节工具
+desc: 通过 A.E.B 向 EX 发送关节指令，由 EX 绑定动作参数并读取所需图像。
+version: v1.0.0
+author: JetMax-Control

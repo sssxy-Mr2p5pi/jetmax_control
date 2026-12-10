@@ -3,9 +3,7 @@
 本插件把 EX 动作接到现有四关节 ROS 节点。框架管理 ROS 客户端和线程，节点独占硬件总线。
 本插件不打开串口，不回零，不执行定位、逆解或抓放流程。
 
-2026-11-17 新增自然语言元动作封装、JEV 默认视觉和自动提交接线。
-输入、结果查询及密钥入口见 [元动作接入说明](primitives.md)。本次未运行测试或实机验证。
-下面的 2026-11-04 测试记录仅覆盖当时的关节层版本，不覆盖此次新接线。
+EX 向 Qwen 发送单步指令，绑定通过后由本插件执行。输入参数、视觉字段和模型配置见[关节指令与 Qwen 绑定](primitives.md)。
 
 ## 接口
 
@@ -25,7 +23,7 @@
 
 ## 配置与状态
 
-默认配置关闭控制，运动范围为空，负载状态未知。
+默认配置关闭控制。夹爪的实测命令范围为 0–90°（含端点），三个臂轴的插件限位需按部署配置，负载状态未知。
 启用运动需要同时满足以下条件：
 
 1. EX 插件和 runtime 已启用，动作具有可信 Goal 授权。
@@ -37,7 +35,7 @@
 
 插件和节点分别检查范围。状态后端必须与插件配置一致。
 真实范围必须单独核实，不能复制测试范围。插件不修改节点配置。
-夹爪契约范围为 0–89 命令度，实际许可范围还受配置限制。
+绝对夹爪命令使用 `mode=absolute` 和整数 `target_deg`，增大向内夹，减小向外开。插件和驱动均按各自配置的限位校验目标。
 夹爪增量模式只使用本插件确认写入的基线。重启、来源变化或外部命令使基线失效。
 
 各关节状态发布到 EX 内部的 `jetmax_joint.<joint>.state`。
@@ -92,10 +90,10 @@ EX 进程退出或网络中断不能保证立即停止机器人。既有节点�
 纯软件检查在 `apps/AstrBotEX` 目录执行：
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest \
+/usr/bin/python3 -m unittest \
   tests.test_jetmax_observation tests.test_stop_evidence_scope \
   tests.test_jetmax_ledger_integration -v
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m pytest -p no:cacheprovider \
+/usr/bin/python3 -m pytest -p no:cacheprovider \
   tests/test_jetmax_joint_plugin.py tests/test_ros2_command_clients.py -q
 ```
 
@@ -118,3 +116,18 @@ PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m pytest -p no:cacheprovider \
 `jetmax_joint_interfaces` 和 `jetmax_joint_nodes` 已升至 0.2.0，状态消息新增 `session_id`。
 部署前必须在参与通信的机器上重建两个包。旧版消息不能与新版混用。
 当前局部验收范围不代表整机全行程范围。末端相机外参随机械臂运动，后续定位另行处理。
+
+### Structured commands and RGB observations
+
+The four tools advertised by `upper.capabilities.get` accept one action envelope each.
+Use `joint`, the exact catalog `action_id`, and `params`. Arm amounts use integer
+raw ticks and an explicit `duration_ms`. Gripper commands use integer PWM degrees.
+Absolute commands specify a target. Delta commands need a fresh baseline from
+the same driver session. The active plugin's configured limits also apply.
+
+For vision, bind the worldstate `camera` port to the selected raw compressed RGB
+topic (for the camera 2 setup, `/camera2/image_raw/compressed`). The structured
+path returns a single fresh packet with its SHA256, source stamp, receipt time
+and observation ID, independently of object detections. Record posture, gap
+visibility and object presence in separate fields. A gripper success confirms
+only the PWM write; measured opening and contact remain unavailable.

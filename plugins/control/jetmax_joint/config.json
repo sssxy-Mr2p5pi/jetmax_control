@@ -7,7 +7,7 @@
       "arm_base": null,
       "arm_shoulder": null,
       "arm_elbow": null,
-      "gripper": null
+      "gripper": [0, 90]
     }
   },
   "ros2": {

@@ -16,13 +16,14 @@ import time
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 pytest.importorskip('rclpy', reason='ROS must be sourced for the fake ROS integration test')
 pytest.importorskip('jetmax_joint_interfaces.action', reason='Build jetmax_joint_interfaces first')
 pytest.importorskip('jetmax_joint_nodes.nodes', reason='Build jetmax_joint_nodes first')
 
 from astrbot_ex.core.actions.ledger import ActionLedger, OwnerBinding
-from astrbot_ex.core.actions.models import ActionCommand
+from astrbot_ex.core.actions.models import ActionCommand, validate_params
 from plugins.control.jetmax_joint.jetmax_joint import ACTION_IDS, JOINTS
 from astrbot_ex.core.local_plugins import LocalPluginManager
 from astrbot_ex.core.plugin_registry import PluginRegistry
@@ -71,9 +72,18 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
     plugin_class = loader._import_module(record).Plugin
     server_log = tmp_path / 'fake-server.log'
     server_stream = server_log.open('w')
+    packaged = json.loads((record.root / 'config.json').read_text())
+    limits = packaged['joint_control']['limits']['gripper']
+    assert limits == [0, 90]
+    drivers = APP / 'ros2_ws/src/jetmax_joint_nodes/config'
+    assert yaml.safe_load((drivers / 'real.yaml').read_text())['joints']['gripper']['limits'] == limits
+    fake_profile = yaml.safe_load((drivers / 'fake.yaml').read_text())
+    fake_profile['joints']['gripper']['limits'] = limits
+    config_path = tmp_path / 'fake-gripper-range.yaml'
+    config_path.write_text(yaml.safe_dump(fake_profile))
     server = subprocess.Popen([
         ros2, 'launch', 'jetmax_joint_nodes', 'joints.launch.py',
-        'backend:=fake', 'enable_control:=true',
+        'backend:=fake', 'enable_control:=true', f'config:={config_path}',
     ], stdout=server_stream, stderr=subprocess.STDOUT, start_new_session=True)
     ledger = ActionLedger(tmp_path / 'actions.sqlite')
     reports = LedgerReports(ledger)
@@ -98,7 +108,7 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
             ports=ports, bindings={p['id']: {'enabled': True} for p in ports})
         config = {'joint_control': {'enabled': True, 'backend': 'fake', 'load': 'unloaded',
                   'limits': {j: [470, 700] for j in JOINTS[:3]}}}
-        config['joint_control']['limits']['gripper'] = [45, 89]
+        config['joint_control']['limits']['gripper'] = limits
         plugin = plugin_class(SimpleNamespace(config=config, ros=facade, actions=reports,
                                                    topic_bus=topic_bus))
         manager.select('ros2')
@@ -173,6 +183,31 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         assert abs(raw.details['observation']['position_raw']['value'] - 550) <= 2
         assert raw.details['task_success_verified'] is False
         evidence['raw'] = raw.details
+
+        gripper_id = ACTION_IDS['gripper']
+        schema = next(a['schema'] for a in manifest['actions'] if a['action_id'] == gripper_id)
+        provider = plugin.create_primitive_provider(None, None)
+        for degrees in (-1, 91):
+            params = {'mode': 'absolute', 'target_deg': degrees}
+            assert validate_params(schema, params)
+            with pytest.raises(ValueError):
+                provider.bind_structured(dict(joint='gripper', action_id=gripper_id, params=params))
+            rejected = plugin.on_action_command(dict(schema_version=1, command_id=f'outside-{degrees}',
+                goal_id='task-goal', goal_revision=1, decision_id='decision', ex_session='ros-integration',
+                owner=BINDING.owner, plugin_generation=1, action_id=gripper_id, operation='start',
+                params=params, lease_ms=15000))
+            assert rejected == {'status': 'rejected', 'reason': 'motion_limits_missing_or_exceeded'}
+            assert 'gripper' not in plugin.active
+
+        for degrees in (0, 10, 90):
+            params = {'mode': 'absolute', 'target_deg': degrees}
+            assert not validate_params(schema, params)
+            bound = provider.bind_structured(dict(joint='gripper', action_id=gripper_id, params=params))
+            cid = f'absolute-{degrees}'
+            submit('gripper', cid, provider.execution_params(bound))
+            poll(lambda: status(cid).status == 'succeeded' and 'gripper' not in plugin.active)
+            assert status(cid).reason_code == 'command_written'
+            poll(lambda: plugin._state('gripper')['last_written_deg'].get('value') == degrees)
 
         submit('gripper', 'pwm', {'mode': 'absolute', 'target_deg': 75})
         poll(lambda: status('pwm').status == 'succeeded')

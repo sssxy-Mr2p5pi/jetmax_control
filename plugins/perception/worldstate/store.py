@@ -261,6 +261,31 @@ class WorldStateStore:
                                sources={**health, 'scan': dict(status='missing', age_ms=None,
                                                               error='not_configured')}))
 
+    def raw_frame(self):
+        """Freeze the raw ROS camera packet and its identity under one lock."""
+        with self._lock:
+            slot = self._slots['camera']
+            now = self.clock_ns()
+            health = self._health('camera', slot, now)
+            if health['status'] != 'ok' or not slot.jpeg:
+                return None
+            stamp = slot.data.get('source_stamp_ns')
+            if not stamp:
+                return None
+            source_age_ms = (self.wall_clock() * 1e9 - stamp) / 1e6
+            if not 0 <= source_age_ms <= HEALTH_LIMITS_MS['camera'][0]:
+                return None
+            identifier = f'rgb-{slot.epoch}-{slot.seq}'
+            image = {'available': True, 'source': 'raw_camera', 'observation_id': identifier,
+                     'source_epoch': slot.epoch, 'received_monotonic_ns': slot.received_ns,
+                     'age_ms': max(source_age_ms, health['age_ms']),
+                     'source_stamp_ns': stamp, 'frame_id': slot.data['header_frame_id'],
+                     'stream_id': 'camera', 'sha256': hashlib.sha256(slot.jpeg).hexdigest()}
+            observation = {'source_id': 'jetmax.camera.rgb', 'source_epoch': slot.epoch,
+                           'observation_id': identifier, 'health': {'status': 'ok'},
+                           'age_ms': image['age_ms'], 'data': {'image': dict(image)}}
+            return observation, image, slot.jpeg
+
     def latest_jpeg(self):
         """Human preview only: never use this method to satisfy a frame reference."""
         with self._lock:

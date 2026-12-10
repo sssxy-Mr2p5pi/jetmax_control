@@ -106,6 +106,10 @@ class JointNode(Node):
         result.outcome, result.message = op.outcome or 'shutdown', op.message
         result.final_state = state_message(op.final_state or self.session.snapshot(self.joint))
         with self.guard:
+            if self.context.ok():
+                current = self.session.snapshot(self.joint)
+                if current['goal_id'] == key:
+                    self.publisher.publish(state_message(current))
             action_cancel = key in self.action_cancels
         if result.outcome == 'cancelled' and action_cancel:
             # rclpy transitions to CANCELING after cancel_callback returns. A

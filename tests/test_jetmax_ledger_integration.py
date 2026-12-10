@@ -151,7 +151,7 @@ class JetMaxLedgerIntegrationTests(unittest.TestCase):
                   "sensor_timestamp_available": False, "command_written": op is not None,
                   "target_raw": 510, "target_deg": 75, "last_written_deg": 75,
                   "measured_angle_valid": False, "measured_angle_deg": float("nan"),
-                  "stop_state": "idle", "physical_stop_confirmed": False, "error": "",
+                  "stop_state": "not_requested", "physical_stop_confirmed": False, "error": "",
                   "received_at": {"sec": self.now // 1_000_000_000, "nanosec": self.now % 1_000_000_000}}
         result.update(changes)
         return result
@@ -188,6 +188,7 @@ class JetMaxLedgerIntegrationTests(unittest.TestCase):
     def test_arm_success_is_committed_before_entry_removed_and_not_replayed(self):
         op = self.start("arm_base", "base")
         op.data.update(state="finished", result_status=4)
+        self.now += 1_000_000
         op.body = SimpleNamespace(outcome="target_observed", final_state=self.raw("arm_base"))
         self.feed("arm_base")
         self.tick()
@@ -264,12 +265,12 @@ class JetMaxLedgerIntegrationTests(unittest.TestCase):
         self.dispatcher.cancel("base", self.binding).result(3)
         self.actor.call("status")  # wait for the high-priority cancel callback
         self.feed("arm_base", stop_state="stop_written_unconfirmed")
-        self.feed("arm_shoulder")
+        self.feed("arm_shoulder", phase="moving", position_raw=500)
         self.tick()
         for _ in range(30):
             self.now += 100_000_000
             self.feed("arm_base", stop_state="stop_written_unconfirmed")
-            self.feed("arm_shoulder")
+            self.feed("arm_shoulder", phase="moving", position_raw=500)
             self.tick()
         row = self.wait_status("base", "canceled")
         self.assertEqual(row.held_resources, ())

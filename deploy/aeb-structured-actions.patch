@@ -1,0 +1,64 @@
+--- a/control_channel.py
++++ b/control_channel.py
+@@ -543,7 +543,14 @@
+         if not isinstance(segments, list) or not 1 <= len(segments) <= MAX_SEGMENTS:
+             return "invalid_batch"
+         for index, segment in enumerate(segments):
+-            if not isinstance(segment, dict) or set(segment) != SEGMENT_KEYS:
++            if not isinstance(segment, dict):
++                return "invalid_batch"
++            required = SEGMENT_KEYS
++            if "structured_action" in segment:
++                if not isinstance(segment["structured_action"], dict):
++                    return "invalid_batch"
++                required = required | {"structured_action"}
++            if set(segment) != required:
+                 return "invalid_batch"
+             if not _wire_id(segment.get("segment_id")):
+                 return "invalid_batch"
+--- a/upper_contracts.py
++++ b/upper_contracts.py
+@@ -664,13 +664,14 @@
+     segment_id: str
+     ordinal: int
+     text: str
++    structured_action_json: str | None = None
+ 
+     def to_dict(self) -> dict[str, Any]:
+-        return {
+-            "segment_id": self.segment_id,
+-            "ordinal": self.ordinal,
+-            "text": self.text,
+-        }
++        segment = {"segment_id": self.segment_id, "ordinal": self.ordinal, "text": self.text}
++        if self.structured_action_json is not None:
++            segment["structured_action"] = json.loads(self.structured_action_json)
++        return segment
++
+ 
+ 
+ _BATCH_KEYS = frozenset(
+@@ -763,7 +764,13 @@
+         for index, raw in enumerate(raw_segments):
+             path = f"$.segments[{index}]"
+             item = _require_object(raw, path, ErrorCode.INVALID_BATCH)
+-            _require_exact_keys(item, _SEGMENT_KEYS, path, ErrorCode.INVALID_BATCH)
++            keys = _SEGMENT_KEYS
++            structured = None
++            if "structured_action" in item:
++                action = _require_object(item["structured_action"], f"{path}.structured_action", ErrorCode.INVALID_BATCH)
++                structured = canonical(action, code=ErrorCode.INVALID_BATCH)
++                keys = keys | {"structured_action"}
++            _require_exact_keys(item, keys, path, ErrorCode.INVALID_BATCH)
+             segment_id = _require_wire_id(
+                 item["segment_id"], f"{path}.segment_id", ErrorCode.INVALID_BATCH
+             )
+@@ -790,7 +797,7 @@
+                 max_len=MAX_SEGMENT_CHARS,
+             )
+             segments.append(
+-                StepSegment(segment_id=segment_id, ordinal=ordinal, text=text)
++                StepSegment(segment_id=segment_id, ordinal=ordinal, text=text, structured_action_json=structured)
+             )
+ 
+         return cls(

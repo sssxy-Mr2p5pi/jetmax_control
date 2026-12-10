@@ -1,12 +1,13 @@
-# Wiring verified by readback/microjog evidence; motion envelopes remain unreviewed.
+# Arm ranges are deployment-specific; use each rig’s calibrated profile.
 profile_kind: real
 serial_device: /dev/ttyTHS1
-io_timeout_s: 0.05
+io_timeout_s: 0.08
 poll_period_s: 0.08
 feedback_max_age_s: 0.25
 goal_margin_s: 2.0
 joints:
-  arm_base: {limits: null, tolerance_raw: null, settled_ms: null}
-  arm_shoulder: {limits: null, tolerance_raw: null, settled_ms: null}
-  arm_elbow: {limits: null, tolerance_raw: null, settled_ms: null}
-  gripper: {limits: null}
+  arm_base: {limits: null, tolerance_raw: null, settled_ms: 0}
+  arm_shoulder: {limits: null, tolerance_raw: null, settled_ms: 0}
+  arm_elbow: {limits: null, tolerance_raw: null, settled_ms: 0}
+  # Measured PWM2 command degrees, inclusive. Increasing closes the jaws.
+  gripper: {limits: [0, 90]}

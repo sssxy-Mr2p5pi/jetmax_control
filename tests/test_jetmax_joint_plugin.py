@@ -183,7 +183,10 @@ class Harness:
     def complete(self, joint='arm_base', outcome='target_observed', *, status=4, **changes):
         op = self.operation(joint)
         goal = self.ports.clients[joint].sent[-1]
+        self.clock.advance(1)
         final = deepcopy(self.raw[joint])
+        sec, nano = divmod(1_000_000_000_000 + self.clock.ns, 1_000_000_000)
+        final['received_at'] = {'sec': sec, 'nanosec': nano}
         final.update(goal_id=op.info['goal_id'], command_written=True, phase='idle')
         if joint == 'gripper':
             final.update(last_written_deg=goal['target_deg'], target_deg=goal['target_deg'])
@@ -520,3 +523,87 @@ def test_loaded_stop_is_not_approved_by_empty_arm_window(rig):
     assert rig.snapshot().status == 'unknown'
     assert rig.snapshot().reason_code == 'STOP_LOAD_UNVERIFIED'
     assert rig.snapshot().held_resources == ('joint:arm_base',)
+
+def test_confirm_pwm_from_same_goal_topic_before_ros_result(rig):
+    rig.start('gripper')
+    rig.step()
+    op = rig.operation('gripper')
+    rig.emit('gripper', goal_id=op.info['goal_id'], command_written=True,
+             target_deg=75.0, last_written_deg=75.0)
+    rig.settled()
+    assert op.result() is None
+    assert rig.snapshot().status == 'succeeded'
+    assert rig.snapshot().details['observation']['actual_opening_mm']['state'] == 'unsupported'
+
+
+def test_gripper_result_arriving_between_snapshot_and_body_does_not_cancel(rig, monkeypatch):
+    rig.start('gripper')
+    rig.step()
+    op = rig.operation('gripper')
+    snapshot = op.snapshot
+    def finish_after_capture():
+        captured = snapshot()
+        if op.body is None:
+            rig.complete('gripper', 'command_written')
+        return captured
+    monkeypatch.setattr(op, 'snapshot', finish_after_capture)
+    rig.settled()
+    assert op.cancel_count == 0
+    assert rig.snapshot().status == 'succeeded'
+    assert len(rig.ports.clients['gripper'].sent) == 1
+
+
+def test_arm_confirmation_requires_new_read_in_driver_tolerance(rig):
+    rig.start()
+    rig.step()
+    goal = rig.operation().info['goal_id']
+    values = dict(goal_id=goal, command_written=True, target_raw=550, position_raw=551, tolerance_raw=2)
+    rig.emit('arm_base', repeat=True, **values)
+    rig.step()
+    assert rig.snapshot().status == 'running'
+    rig.clock.advance(1)
+    rig.emit('arm_base', **{**values, 'position_raw': 553})
+    rig.step()
+    assert rig.snapshot().status == 'running'
+    rig.clock.advance(1)
+    rig.emit('arm_base', **values)
+    rig.settled()
+    assert rig.snapshot().status == 'succeeded'
+    assert rig.snapshot().details['observation']['position_raw']['value'] == 551
+
+
+def test_structured_inputs_share_local_limits_and_session_validation(rig):
+    from plugins.control.jetmax_joint.primitive_provider import JointPrimitiveProvider
+    p = JointPrimitiveProvider(None, None, rig.plugin)
+    raw = dict(joint='arm_base', action_id=module.ACTION_IDS['arm_base'],
+               params={'mode':'delta','delta_raw':12,'duration_ms':500})
+    bound = p.bind_structured(raw)
+    assert p.execution_params(bound) == {'target_raw':512,'duration_ms':500}
+    rig.clock.advance(201)
+    with pytest.raises(ValueError, match='current_joint_position'):
+        p.execution_params(bound)
+    rig.emit('arm_base', session_id='b'*32)
+    rig.step()
+    with pytest.raises(ValueError, match='delta_session_changed'):
+        p.execution_params(bound)
+    grip = dict(joint='gripper',action_id=module.ACTION_IDS['gripper'],
+                params={'mode':'absolute','target_deg':75})
+    assert len(p.tool_definitions()) == 4
+    for malformed in [dict(grip, unknown=True),dict(grip, joint='arm_base'),
+                      dict(grip,params={'mode':'delta','delta_deg':5}),
+                      dict(grip,params={'mode':'absolute','target_deg':75.0}),
+                      dict(grip,params={'mode':'absolute','target_deg':True}),
+                      dict(grip,params={'mode':'absolute','target_deg':120}),
+                      dict(grip,params={'mode':'absolute','target_deg':10}),
+                      dict(grip,params={'mode':'absolute'}),dict(grip,params={})]:
+        with pytest.raises(ValueError):
+            p.bind_structured(malformed)
+    assert p.bind_structured(grip)['state']=='ready'
+    vision = dict(jaw_posture='open',gap_visible='clear',object_between_jaws=False)
+    with pytest.raises(ValueError):
+        p.bind_structured(grip,require_vision=True)
+    assert p.bind_structured(dict(grip,vision_check=vision),require_vision=True)['vision_check']==vision
+    for bad_object in [0, 1, None, 'false']:
+        with pytest.raises(ValueError):
+            p.bind_structured(dict(grip,vision_check=dict(vision,object_between_jaws=bad_object)))
+    assert not any(c.sent for c in rig.ports.clients.values())

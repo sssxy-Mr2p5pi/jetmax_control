@@ -33,6 +33,9 @@ def state_dict(message):
         return copy.deepcopy(message)
     result = {key: getattr(message, key) for key in STATE_FIELDS}
     result['session_id'] = getattr(message, 'session_id', '')
+    result['tolerance_raw'] = getattr(message, 'tolerance_raw', 0)
+    result['write_started_ns'] = getattr(message, 'write_started_ns', 0)
+    result['write_finished_ns'] = getattr(message, 'write_finished_ns', 0)
     for key in ('published_at', 'received_at'):
         stamp = getattr(message, key)
         result[key] = {'sec': stamp.sec, 'nanosec': stamp.nanosec}
@@ -56,6 +59,8 @@ class Execution:
     source_epoch: str
     deadline_ns: int
     session_id: str = ''
+    submitted_ns: int = 0
+    prior_receipt: tuple = ()
     op: object = None
     stop_call: object = None
     cancel_reason: str = ''
@@ -71,6 +76,8 @@ class Execution:
 
 
 class JetMaxJointPlugin:
+    worker_interval_s = 0.002
+
     """Finite joint goals. Uncertain records remain fenced until reconciled."""
     def __init__(self, context):
         self.context = context
@@ -91,7 +98,7 @@ class JetMaxJointPlugin:
                 raise ValueError('unknown joint limit')
             if limits is None:
                 continue
-            top = 89 if joint == 'gripper' else 1000
+            top = 90 if joint == 'gripper' else 1000
             if (not isinstance(limits, list) or len(limits) != 2
                     or any(type(v) is not int or not 0 <= v <= top for v in limits)
                     or limits[0] >= limits[1]):
@@ -144,6 +151,34 @@ class JetMaxJointPlugin:
                                   'cancel_reason': e.cancel_reason, 'terminal': e.terminal,
                                   'report_error': e.report_error} for j, e in self.active.items()},
                     'history': list(self.history), 'measured_gripper_opening_available': False}
+
+    def structured_params(self, binding):
+        """Validate the structured target against the live owner limits under its lock."""
+        joint, params = binding['joint'], binding['params']
+        limits = self.limits.get(joint)
+        if not limits:
+            raise ValueError('motion_limits_missing_or_exceeded')
+        unit = 'deg' if joint == 'gripper' else 'raw'
+        if params['mode'] == 'absolute':
+            target = params['target_' + unit]
+        else:
+            if not self._fresh(joint, time.monotonic_ns()):
+                raise ValueError('current_joint_position_unavailable')
+            raw, _, epoch = self.states[joint]
+            if binding.get('source_epoch', epoch) != epoch:
+                raise ValueError('delta_session_changed')
+            if joint == 'gripper':
+                if self.gripper_baseline is None or self.gripper_baseline[1] != epoch:
+                    raise ValueError('gripper_baseline_unknown')
+                baseline = self.gripper_baseline[0]
+            else:
+                baseline = raw['position_raw']
+            target = baseline + params['delta_' + unit]
+        if not limits[0] <= target <= limits[1]:
+            raise ValueError('motion_limits_missing_or_exceeded')
+        if joint == 'gripper':
+            return dict(params)
+        return {'target_raw': target, 'duration_ms': params['duration_ms']}
 
     def on_action_command(self, raw):
         command = ActionCommand.parse(raw.to_dict() if isinstance(raw, ActionCommand) else raw).to_dict()
@@ -233,10 +268,18 @@ class JetMaxJointPlugin:
         snap = entry.op.snapshot() if entry.op else {}
         details = {'joint': entry.joint, 'ros_goal_id': snap.get('goal_id'),
                    'ros_result_status': snap.get('result_status'),
+                   'ros_submit_ns': entry.submitted_ns or None, 'expected_target': entry.target,
+                   'state_confirmed_ns': time.monotonic_ns() if status == 'succeeded' else None,
                    'source_epoch': entry.source_epoch, 'result_scope': 'joint_control',
                    'task_success_verified': False, 'physical_stop_confirmed': False,
                    'cancel_requested_monotonic_ns': entry.stop_requested_ns or None,
+                   'cancel_reason': entry.cancel_reason or None,
                    'observation': observation or self._state(entry.joint)}
+        state = self.states.get(entry.joint)
+        if state and state[0].get('goal_id') == snap.get('goal_id') and state[2] == entry.source_epoch:
+            details['tolerance_raw'] = state[0].get('tolerance_raw')
+            for key in ('write_started_ns', 'write_finished_ns'):
+                details[key] = state[0].get(key) or None
         if entry.observation is not None:
             details['stop_window'] = entry.observation
         if status != 'running':
@@ -392,6 +435,25 @@ class JetMaxJointPlugin:
             self._report(entry, 'canceled' if entry.external_cancel else 'failed',
                          entry.cancel_reason, observation=self._state(entry.joint, now))
 
+    def _target_observed(self, entry, snap, now):
+        item = self.states.get(entry.joint)
+        if not item or not self._fresh(entry.joint, now):
+            return False
+        raw, received_ns, epoch = item
+        if (received_ns < entry.submitted_ns or epoch != entry.source_epoch or
+                raw.get('goal_id') != snap['goal_id'] or raw.get('session_id') != entry.session_id or
+                raw.get('phase') != 'idle' or raw.get('error') or
+                raw.get('stop_state') != 'not_requested' or raw.get('command_written') is not True):
+            return False
+        if entry.joint == 'gripper':
+            return (raw.get('target_deg') == entry.target and raw.get('last_written_deg') == entry.target)
+        stamp = raw.get('received_at') or {}
+        tolerance = raw.get('tolerance_raw', 0)
+        return (raw.get('feedback_valid') is True and raw.get('target_raw') == entry.target and
+                (stamp.get('sec', 0), stamp.get('nanosec', 0)) > entry.prior_receipt and
+                type(tolerance) is int and 0 <= tolerance <= 1000 and
+                abs(raw['position_raw'] - entry.target) <= tolerance)
+
     def _step(self, entry, now):
         if entry.terminal:
             return
@@ -414,6 +476,9 @@ class JetMaxJointPlugin:
                 else:
                     goal.target_raw = entry.target
                     goal.duration_ms = entry.command['params']['duration_ms']
+                prior = self.states[entry.joint][0].get('received_at') or {}
+                entry.prior_receipt = (prior.get('sec', 0), prior.get('nanosec', 0))
+                entry.submitted_ns = time.monotonic_ns()
                 entry.op = client.send_goal(goal)
             except Exception:
                 # A native call may already have crossed the transport boundary.
@@ -439,7 +504,10 @@ class JetMaxJointPlugin:
         if snap.get('accepted') is True and not entry.running_reported:
             self._report(entry, 'running')
             entry.running_reported = True
-        body = entry.op.result()
+        # The ROS callback publishes the body and result_status under one lock.
+        # A result may arrive after our snapshot. Interpret it on the next tick
+        # unless this snapshot already contains its terminal status.
+        body = entry.op.result() if snap.get('result_status') is not None else None
         if body is not None:
             final = state_dict(body.final_state)
             if (final.get('goal_id') != snap['goal_id'] or final.get('joint') != entry.joint
@@ -450,29 +518,23 @@ class JetMaxJointPlugin:
             if outcome == 'io_error' or final.get('stop_state') == 'write_failed':
                 self._shared_fault('shared_hardware_fault')
                 return
-            if outcome == 'command_written' and entry.joint == 'gripper' and snap.get('result_status') == 4:
-                written = final.get('last_written_deg')
-                if not finite(written) or written != round(entry.target) or final.get('command_written') is not True:
-                    self._report(entry, 'unknown', 'gripper_write_result_invalid')
-                else:
-                    self.gripper_baseline = (written, entry.source_epoch)
-                    self._report(entry, 'succeeded', 'command_written')
-                return
-            if outcome == 'target_observed' and snap.get('result_status') == 4 and not entry.cancel_reason:
-                final_age = final.get('receipt_age_ms')
-                if (final.get('target_raw') != entry.target or final.get('command_written') is not True
-                        or final.get('backend') != self.backend):
-                    self._report(entry, 'unknown', 'arm_result_invalid')
+            success = ('command_written' if entry.joint == 'gripper' else 'target_observed')
+            if outcome == success and snap.get('result_status') == 4:
+                if (final.get('backend') != self.backend or final.get('command_written') is not True
+                        or (entry.joint == 'gripper' and final.get('last_written_deg') != entry.target)
+                        or (entry.joint != 'gripper' and final.get('target_raw') != entry.target)):
+                    self._report(entry, 'unknown', 'write_result_invalid')
                     return
-                if (final.get('feedback_valid') is not True or not finite(final_age)
-                        or not 0 <= final_age <= 200 or not self._fresh(entry.joint, now)):
-                    self._request_stop(entry, 'final_feedback_stale')
-                else:
-                    self._report(entry, 'succeeded', 'target_observed')
-                    return
-            if not entry.cancel_reason:
-                self._request_stop(entry, outcome or 'hardware_result_unknown')
-            self._stop_result(entry, final, now)
+            else:
+                if not entry.cancel_reason:
+                    self._request_stop(entry, outcome or 'hardware_result_unknown')
+                self._stop_result(entry, final, now)
+        if (not entry.terminal and not entry.cancel_reason and snap.get('accepted') is True
+                and self._target_observed(entry, snap, now)):
+            if entry.joint == 'gripper':
+                self.gripper_baseline = (entry.target, entry.source_epoch)
+            self._report(entry, 'succeeded', 'command_written' if entry.joint == 'gripper' else 'target_observed')
+            return
         if entry.terminal:
             return
         if not self._fresh(entry.joint, now) and not entry.cancel_reason:

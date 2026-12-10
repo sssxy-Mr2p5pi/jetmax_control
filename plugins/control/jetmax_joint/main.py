@@ -4,4 +4,5 @@ from .primitive_provider import JointPrimitiveProvider
 
 
 class Plugin(JetMaxJointPlugin):
-    create_primitive_provider = staticmethod(JointPrimitiveProvider)
+    def create_primitive_provider(self, observations, registry):
+        return JointPrimitiveProvider(observations, registry, self)

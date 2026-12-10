@@ -98,7 +98,7 @@ colcon test-result --verbose
 
 默认 backend 为 real、控制关闭。导入模块不打开硬件；显式启动才申请设备，启动不回零、不输出初始位置。默认关闭控制时 `stop` 也不发送停止帧。先停止旧硬件控制进程，确保没有预先打开的 UART/I²C 使用者；TIOCEXCL 和会话锁不能阻止不遵守锁且已持有句柄的旧程序。
 
-真机启动应使用 Nano 的 Humble 环境与重新编译的原生库。`fake.yaml` 带有测试标识，真实后端拒绝加载它。真机运动前需在独立配置中填入每关节确认过的 `limits`、原始位置 `tolerance_raw` 与 `settled_ms`；缺失时可继续回读，对应关节拒绝运动。PWM2 的角度限值也需确认。运动时间协议限制为 10–30000 ms；它不是确认过的整机速度范围。
+真机启动应使用 Nano 的 Humble 环境与重新编译的原生库。`fake.yaml` 带有测试标识，真实后端拒绝加载它。真机运动前需在独立配置中填入每关节确认过的 `limits`、原始位置 `tolerance_raw` 与 `settled_ms`；缺失时可继续回读，对应关节拒绝运动。当前真机 PWM2 配置为实测绝对命令角 0–90°（含端点），数值增大向内夹。运动时间协议限制为 10–30000 ms；它不是确认过的整机速度范围。
 
 本机测试不替代 Nano/Humble 构建、UART/IOCTL 兼容性、实际位置回读、并行运动及取消/停止验收。不自动部署、启用自启动或把历史整卡备份中的配置写回设备。
 
@@ -151,3 +151,9 @@ ros2 run jetmax_joint_nodes joint_acceptance --case cancel --joint arm_base --co
 `SOURCE_PROVENANCE.json` 记录提取文件及源 SHA256。位置查询 C 源码、两根方向引脚适配器和校验函数来自已有 candidate-v8 验证副本；包从源码构建原生库，不携带 `.so`。协议编解码仅提取无硬件副作用的部分。每关节状态机、总线调度和 ROS 接口为本次新增。
 
 没有复制旧 SDK 的自动回零、原控制进程全局取消状态、模型服务或 SSH 操作脚本。新包运行不依赖 `/data/shared`；历史备份与验证副本保持不变。
+
+`RealBackend.open()` 启动时加载 smbus2，打开 I²C 总线 1。启动期间不对从设备收发寄存器数据。
+真机配置的 I/O 时限为 80 ms。每条 JointState 包含当前 Goal 的驱动写入起止单调时钟
+`write_started_ns` 与 `write_finished_ns`（0 表示尚无记录），以及臂体的实际验收容差
+`tolerance_raw`。部署时同时重建接口包和节点包。新配置中 `settled_ms: 0` 表示首次收到
+满足容差的新回读即可完成。配置正保持时间的现场仍使用原保持窗口。

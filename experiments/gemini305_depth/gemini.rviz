@@ -1,0 +1,49 @@
+Panels: []
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: gemini305_depth_optical_frame
+    Background Color: 30; 34; 40
+    Frame Rate: 15
+  Displays:
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Gemini 305 optical XYZ
+      Enabled: true
+      Topic:
+        Value: /jetmax_real/gemini305/depth/points
+        Reliability Policy: Reliable
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Value Bounds: false
+      Min Value: 0.04
+      Max Value: 1
+      Style: Points
+      Size (Pixels): 3
+      Position Transformer: XYZ
+    - Class: rviz_default_plugins/Image
+      Name: Depth in metres
+      Enabled: true
+      Topic:
+        Value: /jetmax_real/gemini305/depth/image_m
+        Reliability Policy: Reliable
+      Normalize Range: false
+      Min Value: 0.04
+      Max Value: 1
+    - Class: rviz_default_plugins/Marker
+      Name: Connection
+      Enabled: true
+      Marker Topic:
+        Value: /jetmax_real/gemini305/depth/connection_marker
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 0.87
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0.43
+      Pitch: -1.18
+      Yaw: 1.58
+Window Geometry:
+  Width: 1160
+  Height: 780
