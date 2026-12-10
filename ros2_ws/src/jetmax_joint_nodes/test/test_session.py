@@ -166,6 +166,30 @@ def test_goal_timeout_stops_and_does_not_retry(session):
     assert op.done.wait(2) and op.outcome == 'timeout'
     assert [e[0] for e in session.backend.events] == ['move', 'stop']
 
+    previous = session.snapshot('arm_base')
+    assert previous['phase'] == 'error' and previous['error'] == op.message
+    until(lambda: session.snapshot('arm_base')['received_wall_ns'] > previous['received_wall_ns'])
+    assert session.snapshot('arm_base')['error'] == op.message
+    assert session.reset_error('arm_base')[0]
+    state = session.snapshot('arm_base')
+    assert state['phase'] == 'idle' and not state['error']
+    assert [e[0] for e in session.backend.events] == ['move', 'stop']
+
+
+@pytest.mark.parametrize('name', ['arm_shoulder', 'arm_elbow'])
+@pytest.mark.parametrize('offset', [6, 7, 8])
+def test_arm_settled_offset(session, name, offset):
+    session.cfg['joints'][name].update(tolerance_raw=7, settled_ms=400)
+    initial = session.snapshot(name)['position_raw']
+    session.backend.move = lambda *args: None
+    op = session.reserve(name, initial + offset, 100)
+    session.activate(op)
+    assert op.done.wait(2)
+    if offset <= 7:
+        assert op.outcome == 'target_observed'
+    else:
+        assert op.outcome in ('stalled', 'timeout')
+
 
 def test_blocked_write_latches_fault_and_cannot_replay():
     bus = FakeBackend()
@@ -269,3 +293,35 @@ def test_cancel_gripper_while_write_inflight_never_releases(session):
     assert op.done.wait(1) and op.outcome == 'cancelled'
     assert session.backend.events == [('pwm', 2, 75)]
     assert op.final_state['stop_state'] == 'physical_stop_unsupported'
+
+
+@pytest.mark.parametrize('direction', [-1, 1])
+def test_written_arm_progress_in_both_directions(direction):
+    from jetmax_joint_nodes.arm_progress import arm_progress
+    from jetmax_joint_nodes.session import Operation
+
+    op = Operation('arm_elbow', 530 + direction * 40, 4000, 1, 6)
+    op.sent_at, op.origin_raw = 10, 530
+    def read(dt, distance):
+        return arm_progress(op, 530 + direction * distance, 10 + dt, 5)
+    assert read(3.2, 0) is None
+    assert read(3.5, 3) is None
+    assert read(3.6, 3) is None
+    assert read(4.75, 5) is None
+    assert read(4.81, 5) == 'Progress stopped outside target window'
+    assert read(5.0, 39) is None
+    assert read(5.1, -4) == 'Moved away from the commanded direction'
+    op.progress_at = 0
+    op.best_progress = 0
+    assert read(3.61, 1) == 'No progress after confirmed write'
+
+
+def test_empty_route_pwm_limits(session):
+    session.cfg['joints']['gripper']['limits'] = [10, 83]
+    for target in (9, 84):
+        with pytest.raises(ValueError):
+            session.reserve('gripper', target)
+    for target in (10, 83):
+        op = session.reserve('gripper', target)
+        session.activate(op)
+        assert op.done.wait(1) and op.outcome == 'command_written'

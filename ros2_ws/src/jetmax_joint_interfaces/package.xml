@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>jetmax_joint_interfaces</name><version>0.2.0</version>
+  <name>jetmax_joint_interfaces</name><version>0.3.0</version>
   <description>Raw joint and PWM command contracts for the real JetMax.</description>
   <maintainer email="maintainer@example.invalid">AstrEX</maintainer>
   <license>Apache-2.0</license>

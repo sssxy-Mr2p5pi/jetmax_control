@@ -1,4 +1,5 @@
 """Per-joint goals, one bounded I/O scheduler, and an independent deadline monitor."""
+from .arm_progress import arm_progress
 from collections import deque
 from dataclasses import dataclass, field
 import copy
@@ -68,6 +69,9 @@ class Operation:
     written: bool = False
     sent_at: float = 0.0
     settled_since: float = None
+    origin_raw: int = 0
+    best_progress: int = 0
+    progress_at: float = 0.0
     ending: str = ''
     outcome: str = ''
     message: str = ''
@@ -200,6 +204,19 @@ class SharedSession:
                 return False
             self._end(joint, 'cancelled', 'Cancellation accepted; physical stop unconfirmed')
             return True
+
+    def reset_error(self, name):
+        """Acknowledge a terminal joint error without issuing a hardware command."""
+        with self.lock:
+            joint = self.joints[name]
+            if self.fault or not self.running or self.closing:
+                return False, self.fault or 'Session is not running'
+            if joint.active or joint.stop_pending or joint.phase != 'error':
+                return False, 'Expected a terminal joint error'
+            if name != 'gripper' and not self._valid(joint):
+                return False, 'No fresh position feedback'
+            joint.phase, joint.error = 'idle', ''
+            return True, 'Joint error acknowledged'
 
     def stop(self, name):
         with self.lock:
@@ -364,7 +381,8 @@ class SharedSession:
                 op = joint.active
                 if error:
                     joint.valid = False
-                    joint.error = str(error)
+                    if joint.phase != 'error':
+                        joint.error = str(error)
                     if op:
                         op.settled_since = None
                     if not isinstance(error, TimeoutError):
@@ -372,7 +390,8 @@ class SharedSession:
                     return
                 joint.value, joint.valid = value, True
                 joint.receipt, joint.receipt_wall_ns = time.monotonic(), time.time_ns()
-                joint.error = ''
+                if joint.phase != 'error':
+                    joint.error = ''
                 if op and op.written and not op.ending and not op.done.is_set() and joint.receipt > op.sent_at:
                     # A reply can beat the monitor thread after the deadline.
                     # Preserve that real feedback, but never finish a late goal.
@@ -380,6 +399,11 @@ class SharedSession:
                         self._end(joint, 'timeout', 'Goal deadline exceeded before target acceptance')
                         return
                     config = self.cfg['joints'][item]
+                    if item in ('arm_shoulder', 'arm_elbow'):
+                        reason = arm_progress(op, value, joint.receipt, config['tolerance_raw'])
+                        if reason:
+                            self._end(joint, 'stalled', reason)
+                            return
                     if abs(value - op.target) <= config['tolerance_raw']:
                         if op.settled_since is None:
                             op.settled_since = joint.receipt
@@ -405,6 +429,8 @@ class SharedSession:
                     return
                 op.written = joint.written = True
                 op.sent_at = time.monotonic()
+                if op.joint != 'gripper':
+                    op.origin_raw = joint.value
                 if op.joint == 'gripper':
                     # Board write_word_data accepts integer degrees, not fractional positioning.
                     joint.last_written_deg = float(round(op.target))
