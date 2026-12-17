@@ -526,3 +526,17 @@ def test_loaded_stop_is_not_approved_by_empty_arm_window(rig):
     assert rig.snapshot().status == 'unknown'
     assert rig.snapshot().reason_code == 'STOP_LOAD_UNVERIFIED'
     assert rig.snapshot().held_resources == ('joint:arm_base',)
+
+
+def test_per_axis_health_never_requires_gripper_encoder(rig):
+    assert all(not row['reason'] for row in rig.plugin.joint_availability().values())
+    rig.clock.advance(201)
+    rig.emit('gripper')
+    rig.emit('arm_elbow', control_enabled=False)
+    rig.emit('arm_base', feedback_valid=False)
+    rig.step()
+    rows = rig.plugin.joint_availability()
+    assert rows['gripper']['reason'] == ''
+    assert rows['arm_shoulder']['reason'] == 'stale'
+    assert rows['arm_base']['reason'] == 'feedback_invalid'
+    assert rows['arm_elbow']['reason'] == 'driver_read_only'

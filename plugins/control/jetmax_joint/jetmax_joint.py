@@ -166,6 +166,39 @@ class JetMaxJointPlugin:
             return True
         return self._state(joint, now)['feedback_valid'] is True
 
+    def joint_availability(self):
+        """Copy local feedback health without waiting on a ROS client or actor."""
+        with self.lock:
+            now = time.monotonic_ns()
+            result = {}
+            for name in JOINTS:
+                record = self.states.get(name)
+                raw = record[0] if record else {}
+                age = (now - record[1]) / 1e6 if record else None
+                if name != "gripper" and age is not None and finite(raw.get("receipt_age_ms")):
+                    age += max(0, raw["receipt_age_ms"])
+                if not self.enabled:
+                    reason = "plugin_read_only"
+                elif self.fault:
+                    reason = "driver_fault"
+                elif not self.limits.get(name):
+                    reason = "missing_limits"
+                elif not record:
+                    reason = "missing"
+                elif age > 200:
+                    reason = "stale"
+                elif not raw.get("control_enabled") or not raw.get("motion_configured"):
+                    reason = "driver_read_only"
+                elif raw.get("error") or not self._fresh(name, now):
+                    reason = "feedback_invalid"
+                elif name in self.active or raw.get("phase") != "idle":
+                    reason = "busy"
+                else:
+                    reason = ""
+                result[name] = dict(reason=reason, age_ms=round(age) if age is not None else None,
+                                    limits=self.limits.get(name))
+            return result
+
     def status(self):
         with self.lock:
             return {'enabled': self.enabled, 'backend': self.backend, 'load': self.load,

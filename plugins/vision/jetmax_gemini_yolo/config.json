@@ -1,0 +1,20 @@
+{
+  "python": "python3",
+  "device": "cpu",
+  "pubsub": {
+    "publish_enabled": true,
+    "enabled_topics": [
+      "jetmax_gemini_yolo.detections"
+    ],
+    "subscriptions": []
+  },
+  "ros2": {
+    "bindings": {
+      "image": {
+        "enabled": true,
+        "topic": "/jetmax_real/gemini305/fixed_wrist/rgb/compressed",
+        "message_type": "sensor_msgs/msg/CompressedImage"
+      }
+    }
+  }
+}

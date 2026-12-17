@@ -1,0 +1,47 @@
+{
+  "id": "jetmax_gemini_yolo",
+  "name": "JetMax Gemini · 目标和夹爪分割",
+  "version": "0.1.0",
+  "entry": "main.py",
+  "enabled_default": false,
+  "provides": [
+    "vision_provider"
+  ],
+  "config_schema": "config.schema.json",
+  "publishes": [
+    {
+      "topic": "jetmax_gemini_yolo.detections",
+      "label": "Gemini 目标和夹爪",
+      "schema": "detections",
+      "fields": [
+        "frame_id",
+        "stream_id",
+        "objects[].class_name",
+        "objects[].confidence",
+        "objects[].bbox_xyxy[]"
+      ]
+    }
+  ],
+  "subscribes": [],
+  "ros2": {
+    "schema_version": 1,
+    "ports": [
+      {
+        "id": "image",
+        "direction": "subscribe",
+        "message_types": [
+          "sensor_msgs/msg/CompressedImage"
+        ],
+        "default_topic": "/jetmax_real/gemini305/fixed_wrist/rgb/compressed",
+        "qos_preset": "sensor_data",
+        "queue": {
+          "capacity": 1,
+          "overflow": "keep_latest",
+          "max_age_ms": 1000,
+          "max_message_bytes": 8388608,
+          "max_bytes": 16777216
+        }
+      }
+    ]
+  }
+}
