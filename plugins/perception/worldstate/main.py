@@ -1,18 +1,22 @@
-"""EX single-file entry point for the isolated, read-only world-state plugin."""
+"""EX entry point for the isolated, read-only world-state plugin."""
 from __future__ import annotations
 
 import copy
 import json
 from pathlib import Path
 
+from astrbot_ex.worldstate.inputs import SubscriptionInputs
+
 from .adapter import D04Adapter
+from .camera_sources import CAMERAS
 from .recording import Recorder
-from .schema import PORTS, plain
+from .schema import JOINT_PORTS, PORTS, plain
 from .store import WorldStateStore
 
 
 class Plugin:
     id = 'worldstate'
+    worker_interval_s = .01
 
     def __init__(self, context):
         self.context = context
@@ -22,11 +26,11 @@ class Plugin:
                                      pairing_window_ms=config.get('pairing_window_ms', 100),
                                      source_clock_domains=config.get('source_clock_domains'))
         self.adapter = D04Adapter(self.store)
-        self._handles = {}
+        self.inputs = SubscriptionInputs()
         self._active = False
         self._started_ns = 0
         self._published_version = None
-        self._next_health_ns = 0
+        self._last_heartbeat = None
         self._sequences = {'worldstate.snapshot': 0, 'worldstate.health': 0}
         self._publish_error = ''
         self._publish_errors = {}
@@ -44,6 +48,7 @@ class Plugin:
         try:
             # TopicBus retains references. Never give it the store's objects.
             detached = plain(payload)
+            detached['source_epoch'] = payload['session']
             encoded = json.dumps(detached, allow_nan=False, ensure_ascii=False)
             if len(encoded.encode('utf-8')) > 262144:
                 raise ValueError('worldstate_payload_exceeds_256_KiB')
@@ -59,6 +64,34 @@ class Plugin:
             self._publish_error = '; '.join(self._publish_errors.values())
             return False
 
+    @staticmethod
+    def _field_clocks(snapshot):
+        """Expose independent clocks so a joint update cannot refresh a camera."""
+        if not snapshot:
+            return {}
+        ports = {"objects": "yolo_json", "image": "yolo_jpg", "chassis": "odom",
+                 "navigation.slam_tracking_ok": "slam_tracking", "navigation.nav2_active": "nav2_active"}
+        for name, (raw, detections, marked) in CAMERAS.items():
+            ports.update({f"cameras.{name}": detections, f"cameras.{name}.raw": raw,
+                          f"cameras.{name}.annotated": marked})
+        ports.update({"joints." + name: port for port, name in JOINT_PORTS.items()})
+        clocks = {}
+        for field, port in ports.items():
+            health = snapshot["sources"][port]
+            received = health["received_monotonic_ns"]
+            sampled = received
+            if received and health.get("source_age_ms") is not None:
+                sampled = min(received, snapshot["generated_monotonic_ns"] - int(health["source_age_ms"] * 1e6))
+            clocks["snapshot." + field] = [sampled, health.get("fresh_limit_ms"), health["status"]]
+            if port in JOINT_PORTS and port != "joint_gripper":
+                joint = snapshot["joints"][JOINT_PORTS[port]]
+                lag = joint.get("receipt_age_ms")
+                ok = joint.get("feedback_valid") and type(lag) in (int, float) and lag >= 0
+                clocks["snapshot." + field + ".position_raw"] = [
+                    snapshot["generated_monotonic_ns"] - int(lag * 1e6) if ok else None,
+                    200, health["status"] if ok else "feedback_invalid"]
+        return clocks
+
     def _publish(self, *, force_health=False):
         version = self.store.version
         if self._enabled('worldstate.snapshot') and version != self._published_version:
@@ -67,26 +100,23 @@ class Plugin:
             # Controllers still call observations(), never the TopicBus payload.
             self.adapter.snapshot(captured=captured)
             payload = dict(schema='worldstate.snapshot.v1', session=captured['session'],
-                revision=captured['revision'], active=self._active, snapshot=captured['snapshot'])
+                revision=captured['revision'], active=self._active, snapshot=captured['snapshot'],
+                field_clocks=self._field_clocks(captured['snapshot']))
             if self._send('worldstate.snapshot', payload):
                 self._published_version = (captured['session'], captured['revision'])
                 self._recorder.write(dict(event='d04_capture', monotonic_ns=captured['now_ns'],
                     session=captured['session'], revision=captured['revision'],
                     snapshot_seq=self._sequences['worldstate.snapshot'],
                     observations=self.observations(), snapshot=plain(captured['snapshot'])))
-        now = self.store.clock_ns()
-        if force_health or now >= self._next_health_ns:
+        # The EX aggregator owns the clock. Reading or publishing a JetMax
+        # snapshot cannot manufacture a heartbeat or refresh any source.
+        beat = getattr(getattr(self.context, "topic_bus", None), "worldstate_heartbeat_ns", None)
+        if force_health or (beat is not None and beat != self._last_heartbeat):
             payload = dict(schema='worldstate.health.v1', session=self.store.session,
                            active=self._active, snapshot_revision=self.store.version[1],
-                           sources=self.store.sources())
+                           heartbeat_monotonic_ns=beat, sources=self.store.sources())
             if self._send('worldstate.health', payload, ttl_ms=1000):
-                # Keep the original cadence despite Actor tick jitter. Emit at
-                # most once per step; skip missed deadlines instead of bursts.
-                period = 100_000_000
-                if not self._next_health_ns:
-                    self._next_health_ns = now + period
-                else:
-                    self._next_health_ns += max(1, (now - self._next_health_ns) // period + 1) * period
+                self._last_heartbeat = beat
 
     def get_status(self):
         return dict(active=self._active, session=self.store.session,
@@ -97,33 +127,33 @@ class Plugin:
     def on_load(self):
         for port in PORTS:
             try:
-                self._handles[port] = self.context.ros.subscribe(port)
+                self.inputs.add(port, self.context.ros.subscribe(port))
             except Exception as exc:
                 self.store.fail(port, 'subscribe_failed:' + type(exc).__name__)
 
     def on_runtime_start(self):
+        self.inputs.reset()
         self.store.reset()
         self._started_ns = self.store.clock_ns()
         self._active = True
         self._published_version = None
-        self._next_health_ns = 0
+        self._last_heartbeat = None
 
     def on_worker_step(self):
         if not self._active:
             return
-        # A simulated time rewind starts a new session before samples from this tick.
-        ordered_ports = ('clock', *(p for p in PORTS if p != 'clock'))
-        for port in ordered_ports:
-            handle = self._handles.get(port)
-            if handle is None:
+        ready = self.inputs.poll()
+        # Only the actor mutates the store. Process simulation clock rewinds first.
+        for port in ('clock', *(p for p in PORTS if p != 'clock')):
+            if port not in self.inputs.handles:
                 self.store.fail(port, 'subscription_unavailable')
                 continue
+            job = ready.get(port)
+            if job is None:
+                continue
             try:
-                status = handle.status()
+                status, item = job.result()
                 self.store.transport(port, status)
-                if not status.get('resource_created', False) or status.get('state') in ('error', 'closed', 'disabled'):
-                    continue
-                item = handle.take_latest()
                 if item is not None and item.received_monotonic_ns >= self._started_ns:
                     self.store.ingest(port, item)
             except Exception as exc:
@@ -132,23 +162,20 @@ class Plugin:
 
     def on_runtime_stop(self, reason='runtime_stop'):
         self._active = False
+        self.inputs.reset()
         self.store.reset()
         self._publish(force_health=True)
 
     def on_environment_deactivating(self, *args, **kwargs):
         # Binding generation checks will accept only new data when it returns.
+        self.inputs.reset()
         self.store.reset()
         self._started_ns = self.store.clock_ns()
 
     def on_unload(self):
         self.on_runtime_stop('unload')
         self.adapter.close()
-        for port, handle in self._handles.items():
-            try:
-                handle.close()
-            except Exception as exc:
-                self.store.fail(port, 'close_failed:' + type(exc).__name__)
-        self._handles.clear()
+        self.inputs.close()
         self._recorder.close()
 
     def snapshot(self):
@@ -165,6 +192,15 @@ class Plugin:
 
     def capture_observation(self):
         return self.store.capture_observation()
+
+    def read_view_source(self, output):
+        """Return one camera sample without refreshing the sensor's age."""
+        if not self._active:
+            raise ValueError("provider_inactive")
+        name = output.removesuffix("_annotated")
+        if name not in CAMERAS:
+            raise ValueError("unknown_camera")
+        return self.store.camera_sample(name, annotated=name != output)
 
     def observations(self):
         return self.adapter.snapshot()

@@ -1,5 +1,5 @@
 {
-  "source": "/home/sssxy/Projects/AstrEX_project_main/apps/AstrBotEX/astrbot_ex/core/control/jetmax_observation.py",
+  "source": "astrbot_ex/core/control/jetmax_observation.py",
   "sha256": "b17481ef155ea26c845fc99c2e628221264ece79bb3d90c2c503e2f3fafb8a00",
   "extracted": [
     "ARM_JOINTS",

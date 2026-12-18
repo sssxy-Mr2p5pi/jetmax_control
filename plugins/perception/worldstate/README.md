@@ -2,6 +2,23 @@
 
 B04 通过 EX 声明式 ROS 订阅读取双视觉、四关节及可选导航状态。插件 ID 为 `worldstate`，默认禁用。旧消费者可继续读取 D04 观测和 TopicBus v1 信封。
 
+## 与 EX 主干的分工
+
+0.4.0 依赖 [AstrbotEX PR #10](https://github.com/Steven-Wang-120/AstrbotEX/pull/10) 的 `SubscriptionInputs` 与主干心跳。先更新 EX，再从本仓库根目录执行 `python3 scripts/package_plugins.py`。按[安装说明](../../../README.md)安装 `dist/worldstate.zip`。升级时保留原 ROS 绑定、发布设置和视图授权。需要通过 EX 主题读取关节反馈时，同时更新同一版本仓库打包的 `jetmax_joint.zip`，以加载该发布者的时效声明。
+
+EX 只运行一个 WorldState 服务，负责 10 Hz 心跳、视图和访问控制。插件从十四路订阅各取最新值。每路最多有一次读取在执行，一路卡住时其他来源继续更新。插件按变化发布快照，跟随 EX 心跳发布健康状态。即使没有配置视图，EX 也会更新这个时钟。停止运行时，插件可以额外发出一次停用通知。
+
+在 EX 的**感知订阅**中选择下列只读来源，再选择字段和消费者。YOLO 插件负责推理、实例分割和 ID 绘制。JetMax 插件只接收上游结果，不加载模型。
+
+| 来源 | 内容 |
+|---|---|
+| `plugin:worldstate:camera1` | 基座相机原图 |
+| `plugin:worldstate:camera2` | 腕部相机原图 |
+| `plugin:worldstate:camera1_annotated` | 与基座检测结果配对的标注图和目标 |
+| `plugin:worldstate:camera2_annotated` | 与腕部检测结果配对的标注图和目标 |
+
+原图可独立读取。标注图和检测结果必须新鲜且配对，缺失时不会换用其他帧。ROS 接收时间不能证明曝光发生在动作结束后。D04 保留原来的观测和目标校验接口，读取视图不会触发控制动作。
+
 ## B04 观测接口
 
 `capture_observation()` 在同一把锁内读取两张独立的原始 RGB JPEG、有限数值的 JSON 摘要、EX 逐源接收时间、环境代次和会话。EX 的 `ObservationProvider` 使用这份捕获构造不可变观测包。空库返回 `snapshot=None`、空图像和空接收时间表。摘要中的 `sources` 带来源、代次、接收时钟、年龄和缺失原因。
@@ -34,7 +51,6 @@ B04 通过 EX 声明式 ROS 订阅读取双视觉、四关节及可选导航状�
 | `adapter.py` | 转成已有 D04 观测外壳，核对目标引用 |
 | `tests/test_world_state.py` | 离线替身、EX 格式与加载器兼容测试 |
 | `DECISIONS.md` | 本次已确认选择、草案差异与接入边界 |
-| `RESULT.md` | 测试结果和未验证项 |
 
 ## 输入与时间
 
@@ -108,7 +124,7 @@ jpeg = slot.call("jpeg_for_observation", vision["observation_id"])
 
 ## Topic 发布
 
-插件 ID 为 `worldstate`，版本为 0.3.0。启用插件不等于开放发布。通过插件管理 API 先启用，再单独提交发布设置：
+插件 ID 为 `worldstate`，版本为 0.4.0。启用插件不等于开放发布。通过插件管理 API 先启用，再单独提交发布设置：
 
 ```json
 {
@@ -118,7 +134,7 @@ jpeg = slot.call("jpeg_for_observation", vision["observation_id"])
 ```
 
 - `worldstate.snapshot`：收到新源数据、源失效或会话重置时更新，同一处理轮次合并更新。无变化不重发。消息包含 `session`、`revision`、`active` 和 `snapshot`；各来源的 `seq` 与聚合发布 `seq` 不混用。
-- `worldstate.health`：默认最高 10 Hz，包含来源身份、最近数据序号、接收时间与健康。`ttl_ms=1000` 只判断发布者是否仍在线。
+- `worldstate.health`：跟随 EX 的 10 Hz 心跳，错过的周期不补发，包含来源身份、最近数据序号、接收时间与健康。`ttl_ms=1000` 只判断发布者是否仍在线。
 
 底层消息沿用 `timestamp` 和 `seq`。每源 `stamp_ms` 是估计的主机接收墙钟时间，`received_monotonic_ns` 是 SDK 接收时间；都不是硬件采样时间。心跳不会增加源序号、生成新的视觉观测 ID 或延长动作 TTL。关节变化产生新聚合快照时，视觉数据可以仍是原帧。
 
