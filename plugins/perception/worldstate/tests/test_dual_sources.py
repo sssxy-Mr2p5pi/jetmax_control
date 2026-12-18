@@ -120,6 +120,23 @@ class DualSourceTests(Base):
         self.assertEqual(j['sensor_origin'], 'real')
         self.assertEqual(j['feedback_reason'], 'origin_mismatch')
 
+    def test_marked_view_requires_matching_detection_and_preserves_time(self):
+        body = b'\xff\xd8marked\xff\xd9'
+        self.put("yolo2_jpg", image(9, body=body))
+        self.put("yolo2_json", detection(8))
+        with self.assertRaisesRegex(ValueError, "frame_unpaired"):
+            self.store.camera_sample("camera2", annotated=True)
+        self.put("yolo2_json", detection(9))
+        sample = self.store.camera_sample("camera2", annotated=True)
+        self.assertEqual(sample["image"], body)
+        self.assertEqual(sample["data"]["objects"][0]["label"], "cup")
+        self.assertTrue(sample["data"]["annotated"])
+        self.clock.advance(50)
+        self.assertEqual(sample["received_ns"], self.store.camera_sample("camera2", annotated=True)["received_ns"])
+        self.clock.advance(1500)
+        with self.assertRaises(ValueError):
+            self.store.camera_sample("camera2", annotated=True)
+
     def test_camera_epoch_restarts_and_window(self):
         self.put('yolo2_json', detection(9))
         self.put('yolo2_jpg', image(9))

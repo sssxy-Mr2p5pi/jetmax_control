@@ -430,6 +430,29 @@ class WorldStateStore:
                                **self._joint_summary(joints, health),
                                sources={**health, 'scan': dict(status='missing', age_ms=None, error='not_configured')}))
 
+    def camera_sample(self, name, *, annotated=False):
+        """Read one source and its exact JPEG under the same store lock."""
+        with self._lock:
+            now = self.clock_ns()
+            raw, detections, marked = CAMERAS[name]
+            health = {port: self._health(port, self._slots[port], now)
+                      for port in (raw, detections, marked)}
+            camera = camera_summary(name, self._slots, health, self.pairing_window_ms)
+            port = marked if annotated else raw
+            data = camera["annotated" if annotated else "raw"]
+            if not data["available"]:
+                raise ValueError(data.get("reason") or "frame_missing")
+            if annotated:
+                if data["pairing"] != "paired":
+                    raise ValueError("frame_unpaired")
+                data.update(annotated=True, objects=plain(camera["objects"]))
+            received = health[port]["received_monotonic_ns"]
+            frame = data["frame_id"]
+            if frame is None:
+                frame = data.get("source_stamp_ns") or received
+            return dict(data=data, received_ns=received, frame=frame,
+                        source_epoch=data["source_epoch"], image=self._slots[port].jpeg)
+
     def capture_observation(self):
         """Copy the summary, receipts and two raw RGB assets under the same lock."""
         with self._lock:

@@ -17,6 +17,8 @@ source install/setup.bash
 
 ## 控制端安装
 
+先更新 EX，再安装插件。新版 `worldstate` 0.4.0 需要 [AstrbotEX PR #10](https://github.com/Steven-Wang-120/AstrbotEX/pull/10) 提供的订阅读取接口和统一心跳。旧 EX 继续使用 0.3.0。EX 可以单独运行通用 WorldState。要读取 JetMax 的双摄、关节、导航或 D04 观测，再安装本仓库的[感知插件](plugins/perception/worldstate/README.md)。YOLO 推理由上游视觉插件完成。
+
 控制端 EX 需支持外部元动作插件。在控制端构建并 source 同版本接口 overlay，再从该环境启动 EX。两个进程跨主机运行时要配置可互通的 ROS 网络和相同的 domain。
 
 从本仓根目录运行 `python3 scripts/package_plugins.py`。在 EX 的插件管理中安装 `dist/jetmax_joint.zip`（控制）和 `dist/worldstate.zip`（感知）。启用前配置 ROS 输入和动作端口。关节插件负责四个动作的绑定和反馈；worldstate 按观测 ID 提供末端相机图像。JEV 凭据在 EX 原有设置中填写。插件默认禁用。

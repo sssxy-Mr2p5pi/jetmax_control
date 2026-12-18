@@ -4,6 +4,28 @@
   "version": "0.1.0",
   "entry": "main.py",
   "enabled_default": false,
+  "worldstate": {
+    "freshness": {
+      "ex:jetmax_joint:jetmax_joint.arm_base.state": {
+        "max_age_ms": 200,
+        "age_field": "receipt_age_ms",
+        "valid_field": "feedback_valid"
+      },
+      "ex:jetmax_joint:jetmax_joint.arm_shoulder.state": {
+        "max_age_ms": 200,
+        "age_field": "receipt_age_ms",
+        "valid_field": "feedback_valid"
+      },
+      "ex:jetmax_joint:jetmax_joint.arm_elbow.state": {
+        "max_age_ms": 200,
+        "age_field": "receipt_age_ms",
+        "valid_field": "feedback_valid"
+      },
+      "ex:jetmax_joint:jetmax_joint.gripper.state": {
+        "max_age_ms": 200
+      }
+    }
+  },
   "provides": [
     "action_owner"
   ],
