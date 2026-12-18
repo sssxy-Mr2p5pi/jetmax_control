@@ -1,7 +1,7 @@
 {
   "id": "jetmax_gemini_yolo",
   "name": "JetMax Gemini · 目标和夹爪分割",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "entry": "main.py",
   "enabled_default": false,
   "provides": [
@@ -16,6 +16,10 @@
       "fields": [
         "frame_id",
         "stream_id",
+        "objects[].number",
+        "objects[].role",
+        "objects[].color",
+        "objects[].model",
         "objects[].class_name",
         "objects[].confidence",
         "objects[].bbox_xyxy[]"

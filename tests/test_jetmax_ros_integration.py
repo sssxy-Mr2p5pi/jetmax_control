@@ -23,6 +23,10 @@ pytest.importorskip('jetmax_joint_nodes.nodes', reason='Build jetmax_joint_nodes
 
 from astrbot_ex.core.actions.ledger import ActionLedger, OwnerBinding
 from astrbot_ex.core.actions.models import ActionCommand
+from astrbot_ex.core.actions.segments import SQLiteSegmentStore
+from astrbot_ex.core.environments.command_contract import (
+    CommandContractSeams, VerificationDecision, _issue_for_framework,
+)
 from plugins.control.jetmax_joint.jetmax_joint import ACTION_IDS, JOINTS
 from astrbot_ex.core.local_plugins import LocalPluginManager
 from astrbot_ex.core.plugin_registry import PluginRegistry
@@ -42,6 +46,30 @@ BINDING = OwnerBinding('jetmax_joint', 1)
 class LedgerReports:
     def __init__(self, ledger):
         self.ledger, self.futures = ledger, []
+
+    # Test-only parent for this fake driver. The full EX native acceptance
+    # exercises the real dispatcher and authorization service separately.
+    def request_parent_authorization(self, cid, port_id):
+        port = self.plugin.clients[port_id.removesuffix("_move")]._port
+        held = tuple(self.ledger.get(cid).result(2).held_resources)
+        assert held == ("jetmax." + port_id.removesuffix("_move"),)
+        return _issue_for_framework(parent_command_id=cid, owner_id=BINDING.owner,
+            generation=BINDING.generation, task_id="fake-ros-task", facade_owner_id=port.facade.owner_id,
+            port_id=port_id, endpoint_topic=port.resolved_topic, interface_type=port.binding["message_type"],
+            environment_generation=port.generation, binding_generation=port.binding_generation,
+            resources=held, expires_monotonic_ns=time.monotonic_ns() + 15_000_000_000,
+            session_id="ros-integration")
+
+    def verify(self, auth, **facts):
+        valid = (auth.session_id == "ros-integration" and auth.port_id == facts["port_id"]
+                 and auth.facade_owner_id == facts["facade_owner_id"]
+                 and auth.endpoint_topic == facts["endpoint_topic"]
+                 and auth.expires_monotonic_ns > time.monotonic_ns())
+        return VerificationDecision(verified=valid)
+
+    def execute_send(self, facts, send):
+        assert facts.authorization.session_id == "ros-integration"
+        return send()
 
     def report(self, command_id, status, **kwargs):
         future = self.ledger.report(command_id, BINDING, status, **kwargs)
@@ -77,6 +105,7 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
     ], stdout=server_stream, stderr=subprocess.STDOUT, start_new_session=True)
     ledger = ActionLedger(tmp_path / 'actions.sqlite')
     reports = LedgerReports(ledger)
+    segments = SQLiteSegmentStore(tmp_path / "segments.sqlite")
     manager, facade, plugin = None, None, None
     topic_bus = TopicBus()
     observations = ObservationStore(topic_bus)
@@ -95,12 +124,16 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
             event_bus=EventBus(), topic_bus=topic_bus)
         ports = manifest['ros2']['ports']
         facade = PluginRosFacade(plugin_id=manifest['id'], environment_manager=manager,
+            command_contract=CommandContractSeams(session_id="ros-integration", verifier=reports,
+                                                   send_guard=reports, segment_store=segments),
             ports=ports, bindings={p['id']: {'enabled': True} for p in ports})
         config = {'joint_control': {'enabled': True, 'backend': 'fake', 'load': 'unloaded',
                   'limits': {j: [470, 700] for j in JOINTS[:3]}}}
         config['joint_control']['limits']['gripper'] = [45, 89]
         plugin = plugin_class(SimpleNamespace(config=config, ros=facade, actions=reports,
                                                    topic_bus=topic_bus))
+        reports.plugin = plugin
+        stops = {j: facade.service_client(j + "_stop") for j in JOINTS}
         manager.select('ros2')
         manager._worker.join(10)
         assert manager.snapshot()['phase'] == 'idle', manager.status()
@@ -123,7 +156,7 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         poll(lambda: len(plugin.states) == 4
              and all(plugin._fresh(j, time.monotonic_ns()) for j in JOINTS)
              and all(plugin.clients[j].status()['server_ready'] for j in JOINTS)
-             and all(plugin.stops[j].status()['server_ready'] for j in JOINTS))
+             and all(stops[j].status()['server_ready'] for j in JOINTS))
         session_ids = {plugin.states[j][0]['session_id'] for j in JOINTS}
         assert len(session_ids) == 1
         session_id = session_ids.pop()
@@ -224,7 +257,7 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         assert canceled.details['physical_stop_confirmed'] is False
         evidence['cancel'] = canceled.details
 
-        stop = plugin.stops['arm_base']
+        stop = stops['arm_base']
         request = stop.call(stop.new_request())
         poll(lambda: request.result() is not None)
         assert request.result().accepted is True
@@ -236,9 +269,22 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         goal = motion.new_goal()
         goal.target_raw, goal.duration_ms = 550, 400
         blocked = motion.send_goal(goal)
-        assert blocked.snapshot()['state'] == 'rejected'
-        assert blocked.snapshot()['reason'] == 'runtime_inactive'
-        evidence['runtime_stopped_motion'] = blocked.snapshot()
+        assert blocked.status == "rejected"
+        assert blocked.message == "controlled_port_requires_controlled_goal"
+        evidence["legacy_motion"] = blocked.message
+        # Also check the current controlled lane with a live test parent.
+        from astrbot_ex.jetmax_language.owners import send_segment
+        from astrbot_ex.core.environments.command_contract import CommandContractError
+        cmd = dict(schema_version=1, command_id="inactive", ex_session="ros-integration",
+                   goal_id="task-goal", goal_revision=1, decision_id="decision",
+                   owner=BINDING.owner, plugin_generation=1, action_id=ACTION_IDS["arm_base"],
+                   operation="start", params=dict(target_raw=550, duration_ms=400), lease_ms=15000)
+        ledger.admit(ActionCommand.parse(cmd), ["jetmax.arm_base"], BINDING,
+                     task_id="fake-ros-task").result(2)
+        with pytest.raises(CommandContractError, match="runtime_inactive") as denied:
+            send_segment(plugin.context, motion, "inactive", "arm_base_move", "joint-1",
+                         goal, time.monotonic_ns() + 1_000_000_000)
+        evidence["runtime_stopped_motion"] = str(denied.value)
         (tmp_path / 'integration-evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
     finally:
         cleanup_errors = []
@@ -256,6 +302,7 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
             except Exception as exc:
                 cleanup_errors.append(exc)
         try:
+            segments.close()
             ledger.close()
         except Exception as exc:
             cleanup_errors.append(exc)
