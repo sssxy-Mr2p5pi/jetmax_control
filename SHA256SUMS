@@ -1,0 +1,3 @@
+5f2bf2b3ec632ef6c9a08693dd0aa6f1bbc5f6b20c4afb14db36bc40b5ae6a1c  weights/best.pt
+0e9a3714827d3414fb33322b8a2c23e72f65180470d4585e277d89324d1f7188  weights/office-5cls.pt
+a7cd8f929e1903d78a12a48efecab430209f18dc46cb96c3599a5980c63c423c  weights/yolov8n-seg.pt
