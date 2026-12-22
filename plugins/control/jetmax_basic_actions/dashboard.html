@@ -1,0 +1,220 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JetMax 设备与关节</title><style>
+body{font:15px/1.6 system-ui,"Microsoft YaHei";color:#19332f;background:#f3f7f6;max-width:990px;margin:auto;padding:24px}
+section,.machine-footer{padding:20px;background:white;margin-bottom:14px;border:1px solid #d3dfda;border-radius:12px}
+h2{font-size:17px;margin:0 0 8px}h1{font-size:26px}p,small{color:#476158}
+.machine-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.machine-row,.joint-list>div,label,.machine-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-block:10px;flex-wrap:wrap}
+.machine-row small{overflow-wrap:anywhere;flex:1}input,select,button{font:inherit;border:1px solid #bfd0c9;background:white;padding:6px 12px;border-radius:6px}
+button{cursor:pointer;background:#116956;color:white}button:disabled{opacity:.6;cursor:default}
+button[aria-pressed=true]{background:#a13c1b}.is-online{color:#06775e}[hidden]{display:none!important}
+</style><main id="page-core" class="active"><h1>JetMax 设备与关节</h1>
+<p>权限随插件停用而撤销。允许某个关节不会发送运动指令。</p><section id="jointAccess" aria-labelledby="jointHeading" hidden>
+              <div class="joint-head"><h2 id="jointHeading">JetMax 关节权限</h2>
+                <span>仅限本次 EX 会话 · 锁定会请求取消相关动作</span></div>
+              <div class="joint-list" id="jointList"></div>
+              <p role="status" id="jointNotice"></p>
+            </section>
+<div id="page-machine" class="active"><h2 id="machineNav">机器配置</h2><p id="machineStatus"></p><form id="machineSettings" hidden>
+              <section class="panel">
+                <div class="machine-heading"><h2>相机</h2><strong id="machineCount"></strong></div>
+                <div id="machineCameras"></div>
+                <label>相机模式<select name="vision_mode" class="config-input">
+                  <option value="auto">自动适配</option><option value="gemini_only">仅 Gemini</option>
+                  <option value="dual_camera">双摄必需</option>
+                </select></label>
+                <p>自动模式使用 Gemini 深度定位。腕摄仅在标定有效且曝光同步时提供辅助画面。</p>
+              </section>
+              <div class="machine-columns">
+                <section class="panel"><h2>关节行程</h2><div id="machineAxes"></div>
+                  <p>单轴限位取自驱动。组合姿态仍需通过路径检查。</p></section>
+                <section class="panel"><h2>抓取</h2>
+                  <label>预开角度<output id="machineOpen"></output></label>
+                  <label>接触后收紧<select name="extra_deg" class="config-input">
+                    <option value="1">1°</option><option value="2">2°</option>
+                  </select></label>
+                  <label>抬升高度（mm）<input class="config-input" name="lift_mm" type="number" min="16" max="150" step="1" required></label>
+                  <p>夹爪没有力反馈。执行回执无法证明已夹稳。</p>
+                </section>
+              </div>
+              <div class="machine-footer"><span id="machineNotice" role="status">保存前请停止运行时。保存后重启采集。</span>
+                <button type="submit" class="btn primary">保存配置</button></div>
+            </form>
+</div></main><script>
+async function apiJson(url, options) {
+ const res=await fetch(url,{...options,credentials:"same-origin",headers:{"Content-Type":"application/json"}});
+ const info=await res.json();
+ if(!res.ok || info.ok===false) throw new Error(info.error || info.code);
+ return info;
+}
+(() => {
+  const panel = document.getElementById("jointAccess");
+  const notice = document.getElementById("jointNotice");
+  const endpoint = "/api/v1/ex/extensions/jetmax/joints";
+  const names = {arm_base: "底座", arm_shoulder: "大臂", arm_elbow: "小臂", gripper: "夹爪"};
+  const hints = {
+    plugin_inactive: "请启动关节插件和运行时", plugin_read_only: "插件配置为只读",
+    driver_fault: "驱动故障", driver_read_only: "驱动只读或未配置",
+    missing_limits: "缺少限位", missing: "等待状态", stale: "反馈过期",
+    feedback_invalid: "反馈无效", busy: "动作进行中",
+    joint_revision_conflict: "权限已在其他窗口更新，请核对后重试"
+  };
+  const controls = {};
+  let revision, writing = false, fetching = false, generation = 0;
+  for (const [joint, label] of Object.entries(names)) {
+    const row = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = label;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("role", "switch");
+    button.setAttribute("aria-label", label + "允许运动");
+    button.disabled = true;
+    const detail = document.createElement("small");
+    detail.id = "jointInfo-" + joint;
+    button.setAttribute("aria-describedby", detail.id);
+    button.onclick = () => change(joint, button.getAttribute("aria-checked") !== "true");
+    row.append(title, button, detail);
+    document.getElementById("jointList").append(row);
+    controls[joint] = {button, detail};
+  }
+  function render(data) {
+    panel.hidden = !data.installed;
+    revision = data.revision;
+    for (const [joint, {button, detail}] of Object.entries(controls)) {
+      const row = data.joints[joint];
+      button.setAttribute("aria-checked", String(row.allowed));
+      button.textContent = row.allowed ? "已允许" : "已锁定";
+      button.disabled = writing || (!row.allowed && !!row.reason);
+      const age = row.age_ms == null ? "" : " · " + row.age_ms + " ms";
+      detail.textContent = (hints[row.reason] || row.reason || (joint === "gripper" ? "PWM 回执" : "反馈正常")) + age;
+    }
+  }
+  async function refresh() {
+    if (writing || fetching || document.hidden || !document.querySelector("#page-core.active")) return;
+    fetching = true;
+    const ticket = generation;
+    try {
+      const data = await apiJson(endpoint, {cache: "no-store", signal: AbortSignal.timeout(6000)});
+      if (ticket === generation) {
+        render(data);
+        if (notice.dataset.offline) notice.textContent = "";
+        delete notice.dataset.offline;
+      }
+    } catch {
+      if (ticket === generation) {
+        notice.dataset.offline = "1";
+        notice.textContent = "连接中断，权限状态待核对。";
+        for (const {button, detail} of Object.values(controls)) {
+          button.disabled = true;
+          detail.textContent = "状态过期";
+        }
+      }
+    } finally { fetching = false; }
+  }
+  async function change(joint, allowed) {
+    if (writing) return;
+    writing = true;
+    generation++;
+    for (const {button} of Object.values(controls)) button.disabled = true;
+    notice.textContent = "等待 EX 确认…";
+    try {
+      const data = await apiJson(endpoint, {method: "POST", signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({joint, allowed, revision})});
+      writing = false;
+      render(data);
+      notice.textContent = allowed ? "" : "已禁止新动作，进行中的动作请核对停止回执。";
+    } catch (error) {
+      notice.textContent = hints[error.message] || "尚未确认变更，正在重新读取权限。";
+    } finally {
+      writing = false;
+      refresh();
+    }
+  }
+  refresh();
+  setInterval(refresh, 1500);
+})();
+
+(() => {
+  const id = key => document.getElementById(key);
+  const url = "/api/v1/ex/extensions/jetmax/machine";
+  const form = id("machineSettings");
+  const notice = id("machineNotice");
+  const axes = {arm_base: "底座", arm_shoulder: "大臂", arm_elbow: "小臂", gripper: "夹爪"};
+  const errors = {
+    profile_changed: "配置已有更新。重新进入本页后再修改。",
+    stop_runtime_first: "请停止运行时后保存。",
+    wrist_calibration_missing: "腕摄未完成标定。可选自动适配或仅 Gemini。"
+  };
+  let revision, loading = false, dirty = false;
+  function row(title, info, value, online) {
+    const line = document.createElement("div");
+    line.className = "machine-row";
+    const name = document.createElement("strong"), note = document.createElement("small");
+    const detail = document.createElement("span");
+    name.textContent = title;
+    note.textContent = info;
+    detail.textContent = value;
+    if (online) detail.className = "is-online";
+    line.append(name, note, detail);
+    return line;
+  }
+  function show(data) {
+    id("machineNav").hidden = !data.installed;
+    form.hidden = !data.installed;
+    if (!data.installed) {
+      id("machineStatus").textContent = "未安装支持板载抓取的 JetMax 配置。";
+      return;
+    }
+    const host = data.host === "onboard" ? "板载规划" : "工作站核对";
+    const mode = data.mode === "observe" ? "仅观察" : "已配置动作";
+    id("machineStatus").textContent = [data.serial, host, mode,
+      data.exposure ? "曝光时序已核验" : "曝光时序待现场核验"].join("　·　");
+    const count = data.cameras.filter(c => c.online).length;
+    id("machineCount").textContent = count + " / " + data.cameras.length + " 路在线";
+    id("machineCameras").replaceChildren(...data.cameras.map(c =>
+      row(c.name, c.topic, (!c.enabled ? "停用" : c.online ? "在线" : "无新帧") +
+        " · " + (!c.calibrated ? "待标定" : c.paired ? "曝光已配对" : "已标定"), c.online)));
+    id("machineAxes").replaceChildren(...Object.entries(axes).map(([key, label]) =>
+      row(label, "", data.limits[key].join(" – ") + (key === "gripper" ? "°" : " raw"))));
+    id("machineOpen").textContent = data.preopen + "°";
+    if (!dirty) {
+      revision = data.revision;
+      for (const key of ["vision_mode", "lift_mm", "extra_deg"]) form.elements[key].value = data[key];
+    }
+  }
+  async function refresh() {
+    if (loading) return;
+    loading = true;
+    try {
+      show(await apiJson(url, {cache: "no-store", signal: AbortSignal.timeout(5000)}));
+    } catch {
+      id("machineStatus").textContent = "无法读取机器配置，设备状态待核实。";
+      id("machineCount").textContent = "状态未知";
+      id("machineCameras").replaceChildren();
+    } finally { loading = false; }
+  }
+  form.oninput = () => { dirty = true; notice.textContent = "修改未保存"; };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const values = new FormData(form);
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      const data = await apiJson(url, {method: "POST", body: JSON.stringify({
+        revision, vision_mode: values.get("vision_mode"),
+        extra_deg: Number(values.get("extra_deg")), lift_mm: Number(values.get("lift_mm"))
+      })});
+      dirty = false;
+      show(data);
+      notice.textContent = "已保存。请重新启动采集进程。";
+    } catch (error) {
+      notice.textContent = errors[error.message] || "保存未确认，请核对配置和运行状态。";
+    } finally { button.disabled = false; }
+  };
+  window.MachinePage = {enter() { dirty = false; refresh(); }};
+  refresh();
+  setInterval(() => { if (!document.hidden && id("page-machine").classList.contains("active")) refresh(); }, 2000);
+})();
+</script></html>
