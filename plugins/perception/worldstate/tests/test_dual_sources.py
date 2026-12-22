@@ -207,7 +207,7 @@ class DualSourceTests(Base):
         self.assertFalse(self.put('camera', image(), generation=1))
 
     def test_real_reading_pairs_frames_and_requires_post_terminal_receipts(self):
-        from astrbot_ex.jetmax_language.live import LiveObservations, ObservationUnavailable
+        from plugins.control.jetmax_basic_actions.language.live import LiveObservations, ObservationUnavailable
         self.store.sensor_origin = "real"
         self.put("yolo_json", detection())
         self.put("camera", image())

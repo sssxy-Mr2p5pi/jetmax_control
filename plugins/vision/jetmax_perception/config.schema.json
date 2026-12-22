@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "python": {
+      "type": "string"
+    },
+    "device": {
+      "type": "string"
+    },
+    "source_mode": {
+      "type": "string",
+      "enum": [
+        "ros",
+        "onboard"
+      ],
+      "description": "ros 使用图像订阅，onboard 复用同一 Nano 的 RGB-D 采集结果。"
+    }
+  }
+}

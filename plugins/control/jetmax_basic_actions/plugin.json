@@ -1,6 +1,6 @@
 {
   "id": "jetmax_basic_actions",
-  "name": "jetmax_basic_actions",
+  "name": "JetMax · 机械臂操作",
   "version": "0.1.0",
   "entry": "main.py",
   "enabled_default": false,
@@ -515,5 +515,7 @@
         "objects"
       ]
     }
-  }
+  },
+  "dashboard": "dashboard.html",
+  "description": "抓取、接近、放回与可选控制通道。默认只读，关节逐轴授权。"
 }

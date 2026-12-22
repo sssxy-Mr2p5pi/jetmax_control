@@ -111,11 +111,11 @@ class JetMaxJointPlugin:
         self.retired_sessions = set()
 
     def jetmax_port_facts(self, action_id):
-        from astrbot_ex.jetmax_language.registry import Registry
-        return self.jetmax_port_facts_for_entry(Registry.load().freeze().actions[action_id])
+        entry = self.context.control_extension("jetmax").runtime.catalog().actions[action_id]
+        return self.jetmax_port_facts_for_entry(entry)
 
     def jetmax_port_facts_for_entry(self, entry):
-        from astrbot_ex.jetmax_language.owners import port_facts
+        from .controlled import port_facts
         return port_facts(self.context, entry, self.enabled,
                           {j + "_move": client for j, client in self.clients.items()})
 
@@ -224,7 +224,7 @@ class JetMaxJointPlugin:
                 return {"status":"rejected","reason":"controlled_action_unavailable"}
             if self.backend == "real":
                 try:
-                    self.context.jetmax_execution(command)["check_handoff"]()
+                    self.context.execution_context("jetmax", command)["check_handoff"]()
                 except (ValueError, LookupError, RuntimeError, AttributeError) as exc:
                     return {"status":"rejected", "reason":str(exc)[:128]}
             if not self._fresh(joint, now):
@@ -484,7 +484,7 @@ class JetMaxJointPlugin:
                 else:
                     goal.target_raw = entry.target
                     goal.duration_ms = entry.command['params']['duration_ms']
-                from astrbot_ex.jetmax_language.owners import send_segment
+                from .controlled import send_segment
                 entry.op = send_segment(self.context, client, entry.command["command_id"],
                                         entry.joint + "_move", "joint-1", goal, entry.deadline_ns)
             except Exception:
