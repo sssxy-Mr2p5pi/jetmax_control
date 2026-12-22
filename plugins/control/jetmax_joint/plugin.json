@@ -467,5 +467,49 @@
         }
       }
     ]
+  },
+  "worldstate": {
+    "outputs": {
+      "arm_base": {
+        "label": "arm_base",
+        "fields": [
+          "phase",
+          "position_raw",
+          "feedback_valid",
+          "receipt_age_ms",
+          "last_written_deg"
+        ]
+      },
+      "arm_shoulder": {
+        "label": "arm_shoulder",
+        "fields": [
+          "phase",
+          "position_raw",
+          "feedback_valid",
+          "receipt_age_ms",
+          "last_written_deg"
+        ]
+      },
+      "arm_elbow": {
+        "label": "arm_elbow",
+        "fields": [
+          "phase",
+          "position_raw",
+          "feedback_valid",
+          "receipt_age_ms",
+          "last_written_deg"
+        ]
+      },
+      "gripper": {
+        "label": "gripper",
+        "fields": [
+          "phase",
+          "position_raw",
+          "feedback_valid",
+          "receipt_age_ms",
+          "last_written_deg"
+        ]
+      }
+    }
   }
 }

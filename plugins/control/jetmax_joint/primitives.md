@@ -53,15 +53,14 @@ JEV 选择关节、模式、方向和原文中的数值候选，代码完成秒�
 
 ## 默认视觉
 
-补参请求默认读取已安装的 `worldstate` 插件。调用 `observations()` 后，按观测 ID 调用
-`jpeg_for_observation()`。每次最多一张 JPEG，保留 `exact / lagged / missing` 与帧身份。
+补参请求可从基础动作插件读取一张已核对曝光的 Gemini JPEG。观测 ID、来源、时间戳和哈希与图片绑定。控制端直接读取本地缓存，无需 WorldState 插件。
 
 图像通过 multipart 文件部分和 `assets` 传给 JEV，并带
 `TypeSafe-Danger-Zone-Images: true`。文本部分沿用原预算，图片请求总预算为 32 MiB。
 使用既有 JPEG 字节，不新增采集、图片缩放或 base64 链路。
 协议来源：[TypeSafe Images](https://docs.typesafe.ai/images)。
 
-没有安装 worldstate、缺帧或取图失败时，标记缺图并继续发送文字和已有状态。
+没有启用基础动作插件、缺帧或取图失败时，标记缺图并继续发送文字和已有状态。
 图文请求发出后若 API 拒绝，不再自动重试一份纯文本请求。
 图像只提供上下文，不能补出未标定的角度、运动幅度或时长。
 

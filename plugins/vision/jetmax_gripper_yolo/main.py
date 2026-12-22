@@ -3,12 +3,12 @@ import time
 import uuid
 import numpy as np
 
-from astrbot_ex.core.models import Entity, VisionResult
+import copy
 from .client import InferenceClient
 
 
 class Plugin:
-    id = "jetmax_gemini_yolo"
+    id = "jetmax_gripper_yolo"
 
     def __init__(self, context):
         self.context = context
@@ -59,18 +59,18 @@ class Plugin:
             return
         self.last_stamp = stamp
         self.counter += 1
-        identity = dict(camera_id="camera1", source_epoch=self.stream, stream_id=self.stream, frame_id=str(stamp))
+        identity = dict(camera_id="camera1", source_epoch=str(item.source_id),
+                        stream_id=msg.header.frame_id, frame_id=str(stamp))
         meta = dict(identity=identity, source_epoch=self.stream, stream_id=self.stream, frame_id=self.counter,
                     timestamp=stamp / 1e9, captured_ns=min(item.received_monotonic_ns, time.monotonic_ns() - age))
         self.client.submit(np.frombuffer(msg.data, dtype=np.uint8), meta)
 
-    def get_result(self):
+    def read_view_source(self, output):
         row = self.latest
-        if not row or time.monotonic_ns() - row["captured_ns"] > 1_000_000_000:
+        if output != "fingers" or not row or not 0 <= time.monotonic_ns() - row["captured_ns"] <= 1_000_000_000:
             return None
-        entities = [Entity(id=o["track_id"], type=o["class_name"], confidence=o["confidence"],
-                           bbox_px=tuple(o["bbox_xyxy"])) for o in row["objects"]]
-        return VisionResult(frame_id=row["frame_id"], timestamp=row["timestamp"], entities=entities, metadata=row)
+        return dict(data=copy.deepcopy(row), received_ns=row["captured_ns"],
+                    source_epoch=row["source_epoch"], frame=row["identity"]["frame_id"])
 
     def on_runtime_stop(self, reason="stopped"):
         if self.client:

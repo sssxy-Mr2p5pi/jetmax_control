@@ -37,29 +37,18 @@ class JointPrimitiveProvider:
 
     def context(self):
         observations = self._observations()
-        image = {'match': 'missing', 'available': False, 'reason': 'worldstate_unavailable'}
-        jpeg = None
-        slot = self.registry.get('worldstate')
-        if slot is None:
-            return observations, image, jpeg
-        try:
-            world = slot.call('observations', timeout=1.0)
-            observations.extend(world)
-            vision = next((o for o in world if o.get('source_id') == 'jetmax.camera.front'), None)
-            if vision is not None:
-                image = copy.deepcopy(vision['data'].get('image', image))
-                image['observation_id'] = vision['observation_id']
-                image['source_epoch'] = vision['source_epoch']
-                jpeg = slot.call('jpeg_for_observation', vision['observation_id'], timeout=1.0)
-                if not isinstance(jpeg, bytes) or not jpeg:
-                    jpeg = None
-                    image.update(match='missing', available=False, reason='image_unavailable')
-                else:
-                    image.update(available=True, reason='')
-        except Exception:
-            image = {'match': 'missing', 'available': False, 'reason': 'worldstate_unavailable'}
-            jpeg = None
-        return observations, image, jpeg
+        # Image evidence belongs to the basic action camera adapter. A direct
+        # joint command never needs a perception round-trip.
+        slot = self.registry.get("jetmax_basic_actions")
+        if slot and slot.runtime_started and slot.has_method("primitive_camera"):
+            try:
+                result = slot.plugin.primitive_camera()
+                if result:
+                    evidence, image, jpeg = result
+                    return [*observations, evidence], image, jpeg
+            except (OSError, KeyError, ValueError, TypeError):
+                pass
+        return observations, dict(match="missing", available=False, reason="image_unavailable"), None
 
     def execution_params(self, binding):
         observation = next((item for item in self._observations()

@@ -515,5 +515,29 @@
         "objects"
       ]
     }
+  },
+  "worldstate": {
+    "outputs": {
+      "targets": {
+        "label": "板载目标",
+        "fields": [
+          "identity",
+          "sha256",
+          "models",
+          "objects",
+          "unavailable"
+        ]
+      },
+      "fingers": {
+        "label": "板载夹指",
+        "fields": [
+          "identity",
+          "sha256",
+          "models",
+          "objects",
+          "unavailable"
+        ]
+      }
+    }
   }
 }

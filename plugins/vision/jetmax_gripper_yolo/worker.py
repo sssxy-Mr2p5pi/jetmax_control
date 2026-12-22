@@ -14,7 +14,11 @@ import sys
 
 # Ultralytics can print a first-run banner. Stdio clients expect JSON only.
 with contextlib.redirect_stdout(sys.stderr):
-    from fixed_wrist import StationDetector, serve
+    if (Path(__file__).parent / "packet_builder.py").exists():
+        from frame_detector import HeadDetector, serve
+    else:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+        from plugins.vision.yolo.frame_detector import HeadDetector, serve
 
 
 def main():
@@ -28,8 +32,8 @@ def main():
     config = json.loads((here / "detector.json").read_bytes())
     config.update(device=args.device, weights_dir=str(here / "models"))
     if args.stdio:
-        return serve(config)
-    detector = StationDetector(config)
+        return serve(config, "pads")
+    detector = HeadDetector(config, "pads")
     folder = args.mailbox
     (folder / "ready").touch()
     while True:

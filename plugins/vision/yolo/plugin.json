@@ -96,5 +96,17 @@
         }
       }
     ]
+  },
+  "worldstate": {
+    "outputs": {
+      "targets": {
+        "label": "通用目标",
+        "fields": [
+          "identity",
+          "sha256",
+          "objects"
+        ]
+      }
+    }
   }
 }
