@@ -163,6 +163,8 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         assert len(session_id) == 32 and int(session_id, 16) > 0
         assert all(session_id in plugin._state(j)['source_epoch'] for j in JOINTS)
         evidence['session_id'] = session_id
+        # Feedback is usable before the independent telemetry worker delivers it.
+        poll(lambda: len(observations.snapshot(manifest["observation_sources"])) == 4)
         frames = observations.snapshot(manifest['observation_sources'])
         assert len(frames) == 4
         assert all(f['health']['status'] == 'ok' for f in frames)
@@ -288,6 +290,8 @@ def test_framework_ros_clients_raw_pwm_cancel_and_runtime_stop(tmp_path, monkeyp
         (tmp_path / 'integration-evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
     finally:
         cleanup_errors = []
+        if "plugin" in locals() and plugin.telemetry is not None:
+            plugin.telemetry.close()
         observations.close()
         if manager is not None:
             manager.runtime_running = lambda: False

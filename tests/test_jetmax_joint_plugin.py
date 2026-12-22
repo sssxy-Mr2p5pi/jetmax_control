@@ -186,6 +186,7 @@ class Harness:
         return self.ports.clients[joint].operations[-1]
 
     def complete(self, joint='arm_base', outcome='target_observed', *, status=4, **changes):
+        self.clock.advance(1)  # A new hardware sample must have a distinct receive stamp.
         op = self.operation(joint)
         goal = self.ports.clients[joint].sent[-1]
         final = deepcopy(self.raw[joint])
@@ -197,7 +198,7 @@ class Harness:
         final.update(changes)
         op.info.update(state='completed', result_status=status)
         op.body = SimpleNamespace(outcome=outcome, final_state=final)
-        self.emit(joint, **{k: v for k, v in final.items() if k != 'joint'})
+        self.emit(joint, **{k: v for k, v in final.items() if k not in ("joint", "received_at", "published_at")})
 
     def begin_arm_stop(self):
         self.start()
@@ -540,3 +541,58 @@ def test_per_axis_health_never_requires_gripper_encoder(rig):
     assert rows['arm_shoulder']['reason'] == 'stale'
     assert rows['arm_base']['reason'] == 'feedback_invalid'
     assert rows['arm_elbow']['reason'] == 'driver_read_only'
+
+
+def test_control_snapshot_isolated_from_blocked_telemetry_and_stale_axis(rig):
+    from threading import Event
+    entered, release = Event(), Event()
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        release.wait(3)
+        raise RuntimeError("offline listener")
+
+    rig.plugin.context.topic_bus = SimpleNamespace(publish_payload=blocked)
+    try:
+        rig.clock.advance(1)
+        rig.emit("arm_base", position_raw=501)
+        rig.step()
+        assert entered.wait(1)
+        rig.clock.advance(250)
+        for value in range(510, 530):
+            rig.clock.advance(1)
+            rig.emit("arm_elbow", position_raw=value, tolerance_raw=7, write_started_ns=1, write_finished_ns=2)
+            rig.step()
+        sample = rig.plugin.capture_control_observation()
+        assert not release.is_set()
+        assert sample["snapshot"]["sources"]["joint_base"]["status"] == "stale"
+        assert sample["snapshot"]["sources"]["joint_elbow"]["status"] == "ok"
+        assert sample["snapshot"]["joints"]["arm_elbow"]["position_raw"]["value"] == 529
+        assert sample["snapshot"]["joints"]["arm_elbow"]["abi_status"] == "fields_valid"
+        assert not sample["snapshot"]["joints"]["gripper"]["feedback_valid"]
+        assert len(rig.plugin.telemetry.pending) <= 4
+        sample["snapshot"]["joints"].clear()
+        view = rig.plugin.read_view_source("arm_elbow")
+        assert view["data"]["position_raw"]["value"] == 529
+        assert view["received_ns"] == rig.clock.ns
+        rig.emit("arm_base", session_id="b"*32)
+        rig.step()
+        new = rig.plugin.capture_control_observation()
+        assert new["session"] != sample["session"]
+        assert new["snapshot"]["sources"]["joint_elbow"]["status"] == "missing"
+    finally:
+        release.set()
+        rig.plugin.on_unload()
+
+
+def test_republished_encoder_sample_does_not_refresh_its_age(rig):
+    initial = rig.plugin.capture_control_observation()["snapshot"]["joints"]["arm_base"]
+    rig.clock.advance(215)
+    rig.emit("arm_base", repeat=True, receipt_age_ms=0.)
+    rig.emit("arm_shoulder", position_raw=506)
+    rig.step()
+    current = rig.plugin.capture_control_observation()["snapshot"]
+    assert current["joints"]["arm_base"]["feedback_seq"] == initial["feedback_seq"]
+    assert current["sources"]["joint_base"]["status"] == "stale"
+    assert not current["joints"]["arm_base"]["feedback_valid"]
+    assert current["sources"]["joint_shoulder"]["status"] == "ok"

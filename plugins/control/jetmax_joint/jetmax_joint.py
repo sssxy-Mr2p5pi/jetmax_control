@@ -8,13 +8,14 @@ import copy
 import math
 import threading
 import time
+from time import time as wall_time
 from collections import deque
 from dataclasses import dataclass
 
 from astrbot_ex.core.actions.ledger import StopEvidence
 from astrbot_ex.core.actions.models import ActionCommand
 from .jetmax_observation import (
-    normalize_joint_state, StopWindowObserver, unloaded_acceptance_policy,
+    normalize_joint_state, StopWindowObserver, unloaded_acceptance_policy, _time_ns,
 )
 
 JOINTS = ('arm_base', 'arm_shoulder', 'arm_elbow', 'gripper')
@@ -71,6 +72,49 @@ class Execution:
     running_reported: bool = False
 
 
+class LatestTelemetry:
+    """One pending message per axis. TopicBus listeners may block or call back into EX."""
+    def __init__(self, bus):
+        self.bus = bus
+        self.condition = threading.Condition()
+        self.pending = {}
+        self.closed = False
+        self.failures = 0
+        self.thread = threading.Thread(target=self.run, name="jetmax-telemetry", daemon=True)
+        self.thread.start()
+
+    def submit(self, joint, seq, state):
+        with self.condition:
+            if not self.closed:
+                self.pending[joint] = (seq, state, wall_time())
+                self.condition.notify()
+
+    def run(self):
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.closed or self.pending)
+                if self.closed:
+                    return
+                joint = next(iter(self.pending))
+                seq, state, stamp = self.pending.pop(joint)
+            elapsed = time.monotonic_ns() - state["message_received_monotonic_ns"]
+            remaining = 200 - (elapsed + 999_999) // 1_000_000
+            if elapsed < 0 or remaining <= 0:
+                continue
+            try:
+                self.bus.publish_payload("jetmax_joint." + joint + ".state", timestamp=stamp,
+                                         source="jetmax_joint", payload=state, seq=seq, ttl_ms=remaining)
+            except Exception:
+                self.failures += 1
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.pending.clear()
+            self.condition.notify()
+        self.thread.join(timeout=.1)
+
+
 class JetMaxJointPlugin:
     """Finite joint goals. Uncertain records remain fenced until reconciled."""
     def __init__(self, context):
@@ -107,6 +151,9 @@ class JetMaxJointPlugin:
         self.seen = deque(maxlen=256)
         self.gripper_baseline = None
         self.observation_seq = {j: 0 for j in JOINTS}
+        self.telemetry = None
+        self.cache_generation = time.monotonic_ns()
+        self._control_cut = (None, {}, self.cache_generation)
         self.driver_session_id = None
         self.retired_sessions = set()
 
@@ -165,6 +212,66 @@ class JetMaxJointPlugin:
         if joint == 'gripper':
             return True
         return self._state(joint, now)['feedback_valid'] is True
+
+    def capture_control_observation(self):
+        """Copy one local receive cut. A missing axis never invalidates its neighbours."""
+        # The actor replaces this tuple after draining the per-axis inboxes.
+        # No actor lock or callback is allowed under EX decision/dispatch locks.
+        session, records, generation = self._control_cut
+        if not session:
+            return None
+        now = time.monotonic_ns()
+        sources, joints, receipts = {}, {}, {}
+        for joint in JOINTS:
+            port = 'joint_' + joint.removeprefix('arm_')
+            source = sources[port] = dict(status='missing', fresh_limit_ms=200,
+                                          sensor_origin=self.backend, source_epoch=None)
+            if joint not in records:
+                continue
+            raw, stamp, epoch = records[joint]
+            if raw.get('session_id') != session or raw.get('backend') != self.backend:
+                continue
+            state = normalize_joint_state(raw, source_epoch=epoch, received_monotonic_ns=stamp,
+                                          now_monotonic_ns=now, max_age_ms=200)
+            issues = []
+            for field in ('motion_configured', 'control_enabled'):
+                if type(raw.get(field)) is not bool:
+                    issues.append(field)
+                state[field] = raw.get(field) is True
+            for field in ('tolerance_raw', 'write_started_ns', 'write_finished_ns'):
+                value = raw.get(field)
+                if type(value) is not int or value < 0:
+                    issues.append(field)
+                    value = None
+                state[field] = value
+            state["feedback_seq"] = raw.get("_feedback_seq", 0)
+            state.update(abi_status='schema_mismatch' if issues else 'fields_valid', abi_issues=issues,
+                         source_feedback_valid=raw.get('feedback_valid') is True,
+                         error=str(raw.get('error', '')))
+            age = (now - stamp) / 1e6
+            if joint != 'gripper' and state['receipt_age_ms'] is not None:
+                age = state['receipt_age_ms']
+            status = 'ok'
+            if not 0 <= age <= 200:
+                status = 'stale'
+            elif raw.get('error') or (joint != 'gripper' and not state['feedback_valid']):
+                status = 'invalid'
+            source.update(status=status, age_ms=age, source_epoch=epoch)
+            joints[joint], receipts[port] = state, stamp
+        snapshot = dict(sources=sources, joints=joints, cameras={}, conditions={}, chassis={}, navigation={})
+        return dict(snapshot=snapshot, session=session, generation=generation,
+                    received_monotonic_ns=receipts, images={})
+
+    def read_view_source(self, output):
+        if output not in JOINTS:
+            return None
+        sample = self.capture_control_observation()
+        if not sample or output not in sample['snapshot']['joints']:
+            return None
+        row = sample['snapshot']['joints'][output]
+        return dict(data=row, source_epoch=row['source_epoch'],
+                    frame=str(row['message_received_monotonic_ns']),
+                    received_ns=row['message_received_monotonic_ns'])
 
     def joint_availability(self):
         """Copy local feedback health without waiting on a ROS client or actor."""
@@ -295,6 +402,9 @@ class JetMaxJointPlugin:
     def on_unload(self):
         if self.active:
             raise RuntimeError('joint_actions_require_stop_reconciliation')
+        if self.telemetry is not None:
+            self.telemetry.close()
+            self.telemetry = None
 
     def _report(self, entry, status, reason='', *, observation=None):
         if entry.terminal:
@@ -404,14 +514,24 @@ class JetMaxJointPlugin:
                         if entry:
                             self._request_stop(entry, 'state_generation_changed')
                             self._report(entry, 'unknown', 'state_generation_changed')
+                    # Re-publishing a cached encoder sample cannot reset its age.
+                    previous = old[0] if old and old[2] == epoch else {}
+                    stamp = _time_ns(raw.get("received_at"))
+                    last = _time_ns(previous.get("received_at"))
+                    if joint != "gripper" and stamp and last and stamp < last:
+                        continue
+                    raw["_feedback_seq"] = previous.get("_feedback_seq", 0) + int(bool(stamp and stamp != last))
+                    if joint != "gripper" and stamp and stamp == last and old:
+                        if raw.get("position_raw") != previous.get("position_raw"):
+                            raw["feedback_valid"] = False
+                        age, prior = raw.get("receipt_age_ms"), previous.get("receipt_age_ms")
+                        if finite(age) and age >= 0 and finite(prior) and prior >= 0:
+                            raw["receipt_age_ms"] = max(age, prior + (packet.received_monotonic_ns - old[1])/1e6)
                     self.states[joint] = (raw, packet.received_monotonic_ns, epoch)
                     normalized = self._state(joint, time.monotonic_ns())
-                    bus = getattr(self.context, 'topic_bus', None)
-                    if bus is not None:
-                        self.observation_seq[joint] += 1
-                        bus.publish_payload('jetmax_joint.' + joint + '.state',
-                                            timestamp=time.time(), source='jetmax_joint',
-                                            payload=normalized, seq=self.observation_seq[joint], ttl_ms=200)
+                    self.observation_seq[joint] += 1
+                    if self.telemetry is not None:
+                        self.telemetry.submit(joint, self.observation_seq[joint], normalized)
                     if joint == 'gripper' and self.gripper_baseline is not None:
                         last = raw.get('last_written_deg')
                         if (not finite(last) or last != self.gripper_baseline[0]
@@ -563,7 +683,10 @@ class JetMaxJointPlugin:
     def on_worker_step(self):
         with self.lock:
             now = time.monotonic_ns()
+            if self.telemetry is None and getattr(self.context, "topic_bus", None) is not None:
+                self.telemetry = LatestTelemetry(self.context.topic_bus)
             self._receive_states(now)
+            self._control_cut = self.driver_session_id, self.states.copy(), self.cache_generation
             now = time.monotonic_ns()
             self._finish_reports()
             for entry in list(self.active.values()):

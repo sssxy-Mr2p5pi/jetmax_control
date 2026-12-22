@@ -138,7 +138,12 @@ class Plugin:
                     self.stale_sent=False
                     metadata={'timestamp':time.time()-age,'stream_id':self.state.stream_id,'frame_id':self.state.next_frame(),
                               'source_stamp':message.header.stamp.sec+message.header.stamp.nanosec/1e9,
-                              'source_frame':message.header.frame_id}
+                               'source_frame':message.header.frame_id,
+                              'identity':dict(camera_id='camera1', source_epoch=str(incoming.source_id),
+                                              stream_id=message.header.frame_id,
+                                              frame_id=str(message.header.stamp.sec*10**9+message.header.stamp.nanosec)),
+                              'sha256':hashlib.sha256(bytes(message.data)).hexdigest(),
+                              'received_ns':incoming.received_monotonic_ns}
                     self.pending=(np.frombuffer(message.data,dtype=np.uint8).copy(),metadata,now-age)
             result=self.client.poll()
             if result:
@@ -159,6 +164,15 @@ class Plugin:
             try:self._publish(self._empty('error',str(exc)[:500]))
             finally:self.on_runtime_stop('inference error')
             raise
+
+    def read_view_source(self, output):
+        row = self.last
+        if output != 'targets' or not row or row.get('status') != 'ok' or not row.get('received_ns'):
+            return None
+        if not 0 <= time.monotonic_ns() - row['received_ns'] <= self.config.get('max_age', 2)*10**9:
+            return None
+        return dict(data=copy.deepcopy(row), received_ns=row['received_ns'],
+                    source_epoch=row['stream_id'], frame=row['identity']['frame_id'])
 
     def get_result(self):
         packet=copy.deepcopy(self.last) if self.last else self._empty('waiting')

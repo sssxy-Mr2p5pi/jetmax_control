@@ -12,7 +12,7 @@ def test_optional_primitive_provider(tmp_path, monkeypatch):
         for archive in package_plugins(tmp_path / "packages"):
             manager.install_zip(archive)
         assert service.primitives is None
-        manager.set_enabled("worldstate", True)
+        assert "worldstate" not in manager.records
         manager.set_enabled("jetmax_joint", True)
         pipeline = service.primitives
         assert len(pipeline.catalog["actions"]) == 4
@@ -40,3 +40,17 @@ def test_main_structured_binding_with_installed_provider(tmp_path, monkeypatch):
         assert provider.execution_params(bound) == {"target_raw":550, "duration_ms":400}
     finally:
         server.server_close()
+
+
+def test_runtime_never_reads_worldstate_when_control_plugin_is_unavailable():
+    from types import SimpleNamespace as NS
+    from astrbot_ex.jetmax_language.runtime import Runtime
+    from plugins.control.jetmax_joint.primitive_provider import JointPrimitiveProvider
+    class Registry:
+        def get(self, key):
+            assert key in {"jetmax_joint", "jetmax_basic_actions"}, key
+            return None
+    registry = Registry()
+    assert Runtime.read_control_observation(NS(registry=registry)) is None
+    provider = JointPrimitiveProvider(NS(snapshot=lambda _: []), registry)
+    assert provider.context()[2] is None

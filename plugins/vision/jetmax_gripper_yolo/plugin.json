@@ -1,28 +1,24 @@
 {
-  "id": "jetmax_gemini_yolo",
-  "name": "JetMax Gemini · 目标和夹爪分割",
+  "id": "jetmax_gripper_yolo",
+  "name": "JetMax 左右夹指分割",
   "version": "0.2.0",
   "entry": "main.py",
   "enabled_default": false,
   "provides": [
-    "vision_provider"
+    "telemetry_provider"
   ],
   "config_schema": "config.schema.json",
   "publishes": [
     {
-      "topic": "jetmax_gemini_yolo.detections",
-      "label": "Gemini 目标和夹爪",
+      "topic": "jetmax_gripper_yolo.detections",
+      "label": "左右夹指",
       "schema": "detections",
       "fields": [
-        "frame_id",
-        "stream_id",
-        "objects[].number",
-        "objects[].role",
-        "objects[].color",
-        "objects[].model",
+        "identity",
+        "sha256",
         "objects[].class_name",
-        "objects[].confidence",
-        "objects[].bbox_xyxy[]"
+        "objects[].bbox_xyxy[]",
+        "objects[].confidence"
       ]
     }
   ],
@@ -47,5 +43,17 @@
         }
       }
     ]
+  },
+  "worldstate": {
+    "outputs": {
+      "fingers": {
+        "label": "左右夹指",
+        "fields": [
+          "identity",
+          "sha256",
+          "objects"
+        ]
+      }
+    }
   }
 }

@@ -1,0 +1,13 @@
+{
+  "pads": {
+    "file": "best.pt",
+    "sha256": "5f2bf2b3ec632ef6c9a08693dd0aa6f1bbc5f6b20c4afb14db36bc40b5ae6a1c",
+    "classes": [
+      "gripper_left",
+      "gripper_right"
+    ],
+    "imgsz": 416,
+    "conf": 0.25,
+    "iou": 0.45
+  }
+}

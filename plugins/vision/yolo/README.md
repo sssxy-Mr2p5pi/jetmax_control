@@ -1,4 +1,7 @@
-# yolo — AstrbotEX 原生视觉插件
+# JetMax 通用实例分割
+
+`yolo.zip` 使用 `yolov8n-seg.pt`。若与独立夹指插件同时运行，请将两个图像端口绑定到同一 ROS 主题。WorldState 可读取 `plugin:yolo:targets`。使用板载采集时请关闭此独立入口。板载进程直接复用分割代码，与夹指结果按曝光和 JPEG 哈希配对。
+
 
 面向 AstrbotEX `f1cb3fd` 的真实 SDK，提供 `vision_provider`，无插件自建线程、无自行 ROS init/spin。重型推理放在子进程，Core Actor 调用 `on_worker_step()`，`get_result()` 返回 SDK `VisionResult`。
 
