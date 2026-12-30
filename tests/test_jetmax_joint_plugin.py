@@ -147,6 +147,7 @@ class Harness:
             joint=joint, session_id='a' * 32, backend='fake', phase='idle', goal_id='', control_enabled=True,
             motion_configured=True, feedback_valid=joint != 'gripper', position_raw=500,
             receipt_age_ms=0.0, query_duration_ms=8.0, sensor_timestamp_available=False,
+            tolerance_raw=-1 if joint == "gripper" else 7, write_started_ns=0, write_finished_ns=0,
             command_written=False, target_raw=0, target_deg=float('nan'),
             last_written_deg=float('nan'), measured_angle_valid=False,
             measured_angle_deg=float('nan'), stop_state='not_requested',
@@ -186,6 +187,7 @@ class Harness:
         return self.ports.clients[joint].operations[-1]
 
     def complete(self, joint='arm_base', outcome='target_observed', *, status=4, **changes):
+        self.clock.advance(1)  # A new hardware sample must have a distinct receive stamp.
         op = self.operation(joint)
         goal = self.ports.clients[joint].sent[-1]
         final = deepcopy(self.raw[joint])
@@ -197,7 +199,7 @@ class Harness:
         final.update(changes)
         op.info.update(state='completed', result_status=status)
         op.body = SimpleNamespace(outcome=outcome, final_state=final)
-        self.emit(joint, **{k: v for k, v in final.items() if k != 'joint'})
+        self.emit(joint, **{k: v for k, v in final.items() if k not in ("joint", "received_at", "published_at")})
 
     def begin_arm_stop(self):
         self.start()
@@ -526,3 +528,374 @@ def test_loaded_stop_is_not_approved_by_empty_arm_window(rig):
     assert rig.snapshot().status == 'unknown'
     assert rig.snapshot().reason_code == 'STOP_LOAD_UNVERIFIED'
     assert rig.snapshot().held_resources == ('joint:arm_base',)
+
+
+def test_per_axis_health_never_requires_gripper_encoder(rig):
+    assert all(not row['reason'] for row in rig.plugin.joint_availability().values())
+    rig.clock.advance(201)
+    rig.emit('gripper')
+    rig.emit('arm_elbow', control_enabled=False)
+    rig.emit('arm_base', feedback_valid=False)
+    rig.step()
+    rows = rig.plugin.joint_availability()
+    assert rows['gripper']['reason'] == ''
+    assert rows['arm_shoulder']['reason'] == 'stale'
+    assert rows['arm_base']['reason'] == 'feedback_invalid'
+    assert rows['arm_elbow']['reason'] == 'driver_read_only'
+
+
+@pytest.fixture
+def observations(rig):
+    """Replay ROS-shaped samples through the same reader as absolute joint commands."""
+    from plugins.control.jetmax_basic_actions.language.live import LiveObservations
+    from plugins.control.jetmax_basic_actions.language.runtime import Runtime
+    from plugins.perception.worldstate.main import Plugin
+    from plugins.perception.worldstate.schema import JOINT_PORTS
+
+    plugin = Plugin(SimpleNamespace(config={"sensor_origin": "real"}))
+    plugin.store.clock_ns = lambda: rig.clock.ns
+    slot = SimpleNamespace(plugin=plugin, runtime_started=True,
+                           has_method=lambda name: hasattr(plugin, name))
+    runtime = SimpleNamespace(registry={"worldstate": slot}, catalog=lambda: SimpleNamespace(
+        profile={"absolute_feedback_max_age_ms": 500}))
+    reader = LiveObservations(lambda: Runtime.read_joint_worldstate(runtime), clock=plugin.store.clock_ns)
+
+    def ingest(port, *, generation=1, **changes):
+        name = JOINT_PORTS[port]
+        rig.emit(name, **changes)
+        rig.step()
+        # The fake transport never reaches ROS. Only the copied sample has the
+        # origin tag required by the production reader. Actuation stays off.
+        message = dict(rig.raw[name], backend="real", control_enabled=False, motion_configured=False,
+                       tolerance_raw=-1 if name == "gripper" else 7, write_started_ns=1, write_finished_ns=2)
+        assert plugin.store.ingest(port, dict(message=message, generation=generation,
+                                              received_monotonic_ns=rig.clock.ns, source_id=port))
+
+    try:
+        for port in JOINT_PORTS:
+            ingest(port)
+        yield plugin, reader, ingest
+    finally:
+        plugin.on_unload()
+
+
+def test_control_snapshot_isolated_from_blocked_telemetry_and_stale_axis(rig, observations):
+    from threading import Event, Thread
+    from plugins.control.jetmax_basic_actions.language.live import ObservationUnavailable
+
+    plugin, reader, ingest = observations
+    entered, release, expired = Event(), Event(), Event()
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        if not release.wait(4):
+            expired.set()
+        raise RuntimeError("offline listener")
+
+    # Block a real worldstate publication while reading the store from the
+    # control path. A delayed listener must not own the snapshot lock.
+    plugin.context.config["pubsub"] = dict(publish_enabled=True, enabled_topics=["worldstate.snapshot"])
+    plugin.context.topic_bus = SimpleNamespace(publish_payload=blocked)
+    sender = Thread(target=plugin._publish, daemon=True)
+    sender.start()
+    try:
+        assert entered.wait(2)
+        assert reader.read().snapshot["all_joints_idle"] is True
+        rig.clock.advance(250)
+        for value in range(510, 530):
+            rig.clock.advance(1)
+            ingest("joint_elbow", position_raw=value)
+        # The default observer has a 150 ms freshness limit. A separate
+        # absolute-only profile may read up to 500 ms, subject to caller limits.
+        sample = plugin.capture_observation()
+        assert sample["snapshot"]["sources"]["joint_base"]["status"] == "stale"
+        assert not sample["snapshot"]["joints"]["arm_base"]["feedback_valid"]
+        assert "joint_base" not in sample["received_monotonic_ns"]
+        assert sample["snapshot"]["sources"]["joint_elbow"]["status"] == "ok"
+        assert sample["snapshot"]["joints"]["arm_elbow"]["position_raw"]["value"] == 529
+        assert sample["snapshot"]["joints"]["arm_elbow"]["abi_status"] == "fields_valid"
+        assert not sample["snapshot"]["joints"]["gripper"]["feedback_valid"]
+        sample["snapshot"]["joints"].clear()
+        current = reader.read()
+        assert current.snapshot["joints"]["arm_elbow"]["position_raw"]["value"] == 529
+        assert current.receipts["joint_elbow"] == rig.clock.ns
+        reader.check_source(current, "joint_elbow", max_age_ms=200)
+        with pytest.raises(ObservationUnavailable, match="source_stale:joint_base"):
+            reader.check_source(current, "joint_base", max_age_ms=200)
+        # A driver restart fences the affected source. A new environment
+        # generation invalidates the entire snapshot, including other axes.
+        ingest("joint_base", session_id="b"*32)
+        assert reader.read().snapshot["all_joints_idle"] is None
+        with pytest.raises(ObservationUnavailable, match="source_epoch_changed:joint_base"):
+            reader.validate_current(current, required_sources=["joint_base"])
+        ingest("joint_base", generation=2, session_id="b"*32)
+        new = reader.read()
+        assert new.session != current.session
+        assert new.snapshot["sources"]["joint_elbow"]["status"] == "missing"
+        assert not expired.is_set() and sender.is_alive()
+    finally:
+        release.set()
+        sender.join(2)
+        plugin.context.config["pubsub"] = {}
+    assert not sender.is_alive()
+    assert "offline listener" in plugin.get_status()["publication_error"]
+
+
+def test_republished_encoder_sample_does_not_refresh_its_age(rig, observations):
+    from plugins.control.jetmax_basic_actions.language.live import ObservationUnavailable
+
+    _, reader, ingest = observations
+    first = reader.read().snapshot["joints"]["arm_base"]
+    previous = 0
+    for elapsed in (215, 500, 501):
+        rig.clock.advance(elapsed - previous)
+        previous = elapsed
+        ingest("joint_base", repeat=True, receipt_age_ms=0.)
+        ingest("joint_shoulder", position_raw=506)
+        current = reader.read()
+        base = current.snapshot["joints"]["arm_base"]
+        assert base["feedback_seq"] == first["feedback_seq"]
+        assert base["estimated_receipt_monotonic_ns"] == first["estimated_receipt_monotonic_ns"]
+        assert base["receipt_age_ms"] == elapsed
+        reader.check_source(current, "joint_shoulder", max_age_ms=200)
+        if elapsed <= 500:
+            reader.check_source(current, "joint_base")
+            with pytest.raises(ObservationUnavailable, match="source_stale:joint_base"):
+                reader.check_source(current, "joint_base", max_age_ms=200)
+        else:
+            assert not base["feedback_valid"] and "joint_base" not in current.receipts
+            with pytest.raises(ObservationUnavailable, match="joint_feedback_unavailable:joint_base"):
+                reader.check_source(current, "joint_base")
+
+
+def test_direct_control_snapshot_isolated_from_blocked_telemetry_and_stale_axis(rig):
+    from threading import Event
+    entered, release = Event(), Event()
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        release.wait(3)
+        raise RuntimeError("offline listener")
+
+    rig.plugin.context.topic_bus = SimpleNamespace(publish_payload=blocked)
+    try:
+        rig.clock.advance(1)
+        rig.emit("arm_base", position_raw=501)
+        rig.step()
+        assert entered.wait(1)
+        rig.clock.advance(250)
+        for value in range(510, 530):
+            rig.clock.advance(1)
+            rig.emit("arm_elbow", position_raw=value, tolerance_raw=7, write_started_ns=1, write_finished_ns=2)
+            rig.step()
+        sample = rig.plugin.capture_control_observation()
+        assert not release.is_set()
+        assert sample["snapshot"]["sources"]["joint_base"]["status"] == "stale"
+        assert sample["snapshot"]["sources"]["joint_elbow"]["status"] == "ok"
+        assert sample["snapshot"]["joints"]["arm_elbow"]["position_raw"]["value"] == 529
+        assert sample["snapshot"]["joints"]["arm_elbow"]["abi_status"] == "fields_valid"
+        assert not sample["snapshot"]["joints"]["gripper"]["feedback_valid"]
+        assert len(rig.plugin.telemetry.pending) <= 4
+        sample["snapshot"]["joints"].clear()
+        view = rig.plugin.read_view_source("arm_elbow")
+        assert view["data"]["position_raw"]["value"] == 529
+        assert view["received_ns"] == rig.clock.ns
+        rig.emit("arm_base", session_id="b"*32)
+        rig.step()
+        new = rig.plugin.capture_control_observation()
+        assert new["session"] != sample["session"]
+        assert new["snapshot"]["sources"]["joint_elbow"]["status"] == "missing"
+    finally:
+        release.set()
+        rig.plugin.on_unload()
+
+
+def test_direct_republished_encoder_sample_does_not_refresh_its_age(rig):
+    initial = rig.plugin.capture_control_observation()["snapshot"]["joints"]["arm_base"]
+    rig.clock.advance(215)
+    rig.emit("arm_base", repeat=True, receipt_age_ms=0.)
+    rig.emit("arm_shoulder", position_raw=506)
+    rig.step()
+    current = rig.plugin.capture_control_observation()["snapshot"]
+    assert current["joints"]["arm_base"]["feedback_seq"] == initial["feedback_seq"]
+    assert current["sources"]["joint_base"]["status"] == "stale"
+    assert not current["joints"]["arm_base"]["feedback_valid"]
+    assert current["sources"]["joint_shoulder"]["status"] == "ok"
+
+
+def direct_runtime(rig, limit=200):
+    from plugins.control.jetmax_basic_actions.language.runtime import Runtime
+    runtime = object.__new__(Runtime)
+    runtime.registry = {"jetmax_joint": SimpleNamespace(
+        enabled=True, runtime_started=True, plugin=rig.plugin,
+        has_method=lambda name: hasattr(rig.plugin, name))}
+    runtime.fixed_wrist_source = None
+    runtime.joint_max_age_ms = limit
+    runtime.catalog = lambda: SimpleNamespace(profile={"absolute_feedback_max_age_ms": limit})
+    return runtime
+
+
+def test_direct_joint_input_needs_no_camera_or_observation_service(rig):
+    runtime = direct_runtime(rig)
+    control = runtime.read_joint_worldstate()
+    assert control["images"] == {}
+    assert len(control["received_monotonic_ns"]) == 4
+    assert runtime.read_worldstate()["session"] == control["session"]
+    arm = control["snapshot"]["joints"]["arm_base"]
+    assert arm["sensor_origin"] == "fake" and arm["feedback_valid"] is True
+    pwm = control["snapshot"]["joints"]["gripper"]
+    assert pwm["abi_status"] == "fields_valid" and pwm["tolerance_raw"] is None
+    assert not pwm["feedback_valid"] and pwm["position_raw"]["state"] == "unsupported"
+    # Fake sensor input must never authorize a real binding.
+    from plugins.control.jetmax_basic_actions.language.live import LiveObservations, ObservationUnavailable
+    observations = LiveObservations(runtime.read_joint_worldstate, clock=lambda: rig.clock.ns)
+    with pytest.raises(ObservationUnavailable, match="real_source_unavailable"):
+        observations.check_source(observations.read(), "joint_base")
+
+
+def test_direct_feedback_does_not_retry_on_other_source(rig):
+    runtime = direct_runtime(rig)
+    runtime.registry["worldstate"] = SimpleNamespace(
+        runtime_started=True, has_method=lambda _: True,
+        plugin=SimpleNamespace(capture_observation=lambda **kw: pytest.fail("unexpected fallback")))
+    rig.clock.advance(205)
+    assert runtime.read_joint_worldstate()["snapshot"]["sources"]["joint_base"]["status"] == "stale"
+    assert rig.plugin.read_view_source("arm_base") is None
+    rig.plugin.on_environment_deactivating()
+    assert runtime.read_joint_worldstate() is None
+    runtime.registry["jetmax_joint"].runtime_started = False
+    assert runtime.read_joint_worldstate() is None
+
+
+def test_direct_control_rejects_a_packet_queued_before_deactivation(rig):
+    runtime = direct_runtime(rig)
+    first = runtime.read_joint_worldstate()
+    rig.emit("arm_base")
+    rig.clock.advance(4)
+    rig.plugin.on_environment_deactivating()
+    rig.step()
+    assert runtime.read_joint_worldstate() is None
+    rig.clock.advance(1)
+    rig.emit("arm_elbow")
+    rig.step()
+    current = runtime.read_joint_worldstate()
+    assert current["generation"] != first["generation"]
+    assert set(current["received_monotonic_ns"]) == {"joint_elbow"}
+
+
+@pytest.mark.parametrize("fields", [
+    {"tolerance_raw": None}, {"write_started_ns": None}, {"write_finished_ns": None},
+    {"write_started_ns": 20, "write_finished_ns": 10}, {"motion_configured": 1},
+])
+def test_invalid_driver_fields_are_not_control_feedback(rig, fields):
+    rig.clock.advance(1)
+    rig.emit("arm_base", **fields)
+    rig.step()
+    sample = rig.plugin.capture_control_observation()
+    assert sample["snapshot"]["sources"]["joint_base"]["status"] == "invalid"
+    assert "joint_base" not in sample["received_monotonic_ns"]
+    assert sample["snapshot"]["joints"]["arm_base"]["abi_status"] == "schema_mismatch"
+
+
+def test_direct_repeat_cannot_repair_conflicting_encoder_position(rig):
+    for _ in range(2):
+        rig.clock.advance(10)
+        rig.emit("arm_base", position_raw=555, repeat=True, feedback_valid=True)
+        rig.step()
+        assert rig.plugin.read_view_source("arm_base") is None
+    rig.clock.advance(10)
+    rig.emit("arm_base")
+    rig.step()
+    assert rig.plugin.read_view_source("arm_base")["data"]["position_raw"]["value"] == 555
+
+
+@pytest.mark.parametrize("limit", [False, 0, 501, 20.0])
+def test_direct_control_age_policy_has_a_hard_limit(rig, limit):
+    with pytest.raises(ValueError, match="invalid_joint_observation_age"):
+        direct_runtime(rig, limit).read_joint_worldstate()
+
+
+def test_joint_only_profile_never_extends_telemetry_or_gripper_age(rig):
+    runtime = direct_runtime(rig, 450)
+    rig.clock.advance(220)
+    sample = runtime.read_joint_worldstate()
+    assert sample["snapshot"]["sources"]["joint_base"]["status"] == "ok"
+    assert sample["snapshot"]["sources"]["joint_gripper"]["status"] == "stale"
+    assert rig.plugin.read_view_source("arm_base") is None
+    rig.clock.advance(231)
+    assert runtime.read_joint_worldstate()["received_monotonic_ns"] == {}
+
+
+def test_direct_fixed_wrist_still_needs_a_running_perception_owner(rig):
+    from plugins.control.jetmax_basic_actions.language.live import ObservationUnavailable
+    runtime = direct_runtime(rig)
+    runtime.fixed_wrist_source = SimpleNamespace(directory="capture", profile={})
+    with pytest.raises(ObservationUnavailable, match="perception_plugin_unavailable"):
+        runtime.read_worldstate()
+    def merge(name, directory, profile, reading):
+        assert name == "merge_capture" and directory == "capture" and profile == {}
+        return reading
+    runtime.registry["jetmax_perception"] = SimpleNamespace(enabled=True, runtime_started=True, call=merge)
+    assert runtime.read_worldstate()["session"] == rig.plugin.driver_session_id
+
+
+def test_direct_view_does_not_retimestamp_encoder_on_rebind_or_restart(rig):
+    first = rig.plugin.read_view_source("arm_base")
+    for restart in (False, True):
+        rig.clock.advance(80)
+        if restart:
+            rig.plugin.on_environment_deactivating()
+        rig.emit("arm_base", repeat=True, receipt_age_ms=0., generation=2)
+        rig.step()
+        sample = rig.plugin.read_view_source("arm_base")
+        assert sample["received_ns"] == first["received_ns"]
+        assert sample["frame"] == first["frame"]
+    rig.clock.advance(45)
+    rig.emit("arm_base", repeat=True, generation=3)
+    rig.step()
+    assert rig.plugin.read_view_source("arm_base") is None
+    assert rig.plugin.on_action_command(command())["status"] == "rejected"
+    rig.emit("arm_base", generation=3)
+    rig.step()
+    assert rig.plugin.read_view_source("arm_base")["received_ns"] == rig.clock.ns
+
+
+@pytest.mark.parametrize("source", ["ambiguous_publisher", "publisher_unknown"])
+def test_direct_unresolved_publisher_invalidates_axis(rig, source):
+    rig.emit("arm_base", source_id=source)
+    rig.step()
+    assert rig.plugin.read_view_source("arm_base") is None
+    assert rig.plugin.on_action_command(command())["status"] == "rejected"
+    assert rig.plugin.read_view_source("arm_elbow") is not None
+
+
+def test_direct_telemetry_ttl_includes_driver_age_and_queue_wait(rig):
+    from threading import Event
+    delivered, release, done = Event(), Event(), Event()
+    received = []
+
+    def listener(topic, **payload):
+        received.append((topic, payload["ttl_ms"]))
+        if len(received) == 1:
+            delivered.set()
+            release.wait(3)
+        else:
+            done.set()
+
+    rig.plugin.context.topic_bus = SimpleNamespace(publish_payload=listener)
+    try:
+        rig.clock.advance(1)
+        rig.emit("arm_base", receipt_age_ms=50.)
+        rig.step()
+        assert delivered.wait(1)
+        rig.clock.advance(100)
+        rig.emit("arm_base", repeat=True, receipt_age_ms=0.)
+        rig.emit("arm_elbow", receipt_age_ms=30.)
+        rig.step()
+        rig.clock.advance(60)
+        release.set()
+        assert done.wait(1)
+    finally:
+        release.set()
+        rig.plugin.on_unload()
+    assert received == [("jetmax_joint.arm_base.state", 150), ("jetmax_joint.arm_elbow.state", 110)]

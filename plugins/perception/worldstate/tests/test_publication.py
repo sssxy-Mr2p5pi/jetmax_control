@@ -25,9 +25,12 @@ class PublicationTests(fixtures.Base):
         self.plugin.context.config = {'pubsub': {'publish_enabled': True,
             'enabled_topics': ['worldstate.snapshot', 'worldstate.health']}}
         self.plugin.on_runtime_start()
+        self.start = self.clock.now()
 
     def tick(self, milliseconds=100):
         self.clock.advance(milliseconds)
+        elapsed = self.clock.now() - self.start
+        self.bus.worldstate_heartbeat_ns = self.start + elapsed // 100_000_000 * 100_000_000
         self.plugin.on_worker_step()
 
     def test_enabled_plugin_default_does_not_publish(self):
@@ -131,6 +134,17 @@ class PublicationTests(fixtures.Base):
             self.tick()
         self.assertIn('offline', self.plugin.get_status()['publication_error'])
 
+    def test_only_ex_advances_health(self):
+        self.tick()
+        first = self.bus.get_latest("worldstate.health")
+        self.clock.advance(5000)
+        self.plugin.on_worker_step()
+        self.assertIs(self.bus.get_latest("worldstate.health"), first)
+        self.tick(0)
+        last = self.bus.get_latest("worldstate.health")
+        self.assertEqual(last.seq, first.seq + 1)
+        self.assertEqual(last.payload["heartbeat_monotonic_ns"], self.bus.worldstate_heartbeat_ns)
+
     def test_actor_tick_jitter_does_not_accumulate_heartbeat_drift(self):
         self.tick(0)
         for _ in range(20): self.tick(90)
@@ -157,3 +171,44 @@ class PublicationTests(fixtures.Base):
         self.plugin.context.ros.subscribe = lambda _: (_ for _ in ()).throw(ImportError('message unavailable'))
         self.plugin.on_load()
         self.assertIn('subscribe_failed', self.store.sources()['joint_base']['error'])
+
+
+class SlowPortTests(fixtures.Base):
+    def test_blocked_camera_does_not_delay_other_ports_or_health(self):
+        import threading
+        from plugins.perception.worldstate.main import Plugin
+        handles = {p: fixtures.FakeHandle() for p in fixtures.PORTS}
+        gate = threading.Event()
+        handles["camera"].status = lambda: gate.wait(3)
+        bus = TopicBus()
+        plugin = Plugin(NS(ros=NS(subscribe=handles.get), topic_bus=bus, config={
+            "pubsub": {"publish_enabled": True, "enabled_topics": ["worldstate.health"]}}))
+        plugin.on_load()
+        self.addCleanup(plugin.on_unload)
+        self.addCleanup(gate.set)
+        plugin.on_runtime_start()
+        bus.worldstate_heartbeat_ns = self.clock.now()
+        plugin.on_worker_step()
+        self.assertFalse(gate.is_set())
+        self.assertEqual(handles["yolo_json"].calls, 1)
+        self.assertEqual(bus.get_latest("worldstate.health").seq, 1)
+        self.assertEqual(handles["camera"].calls, 0)
+
+
+class DeclaredTimingTests(fixtures.Base):
+    def test_arms_require_feedback_but_pwm_has_no_measured_position(self):
+        from astrbot_ex.worldstate.sources import measurement_time
+        manifest = json.loads((Path(__file__).parents[1] / "plugin.json").read_text())
+        rules = manifest["worldstate"]["freshness"]
+        now = self.clock.now()
+        for key, rule in rules.items():
+            self.assertEqual(rule["epoch_field"], "session_id")
+            if "gripper" in key:
+                self.assertEqual(measurement_time(rule, {}, now, None, "receipt"),
+                                 (now, 200, "receipt"))
+                continue
+            with self.assertRaisesRegex(ValueError, "feedback_invalid"):
+                measurement_time(rule, {"feedback_valid": False}, now, None, "receipt")
+            received, ttl, basis = measurement_time(
+                rule, {"receipt_age_ms": 350, "feedback_valid": True}, now, None, "receipt")
+            self.assertEqual((received, ttl, basis), (now - 350_000_000, 200, "measurement_estimate"))

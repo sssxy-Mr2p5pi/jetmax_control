@@ -11,6 +11,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from jetmax_joint_interfaces.action import MoveServoRaw, SetGripperAngle
 from jetmax_joint_interfaces.msg import JointState
+from std_srvs.srv import Trigger
 from jetmax_joint_interfaces.srv import StopJoint
 
 from .session import JOINT_IDS, SUCCESS, SharedSession
@@ -42,6 +43,7 @@ class JointNode(Node):
         self.publisher = self.create_publisher(JointState, f'{name}/state', 10)
         self.timer = self.create_timer(.05, self.publish_state, callback_group=self.group)
         self.service = self.create_service(StopJoint, f'{name}/stop', self.stop_callback, callback_group=self.group)
+        self.create_service(Trigger, f'{name}/reset_error', self.reset_callback, callback_group=self.group)
         suffix = 'set_angle' if name == 'gripper' else 'move'
         self.server = ActionServer(self, self.action_type, f'{name}/{suffix}', self.execute_callback,
                                    goal_callback=self.goal_callback, cancel_callback=self.cancel_callback,
@@ -83,6 +85,10 @@ class JointNode(Node):
                 self.action_cancels.add(bytes(handle.goal_id.uuid).hex())
             return CancelResponse.ACCEPT if accepted else CancelResponse.REJECT
 
+    def reset_callback(self, request, response):
+        response.success, response.message = self.session.reset_error(self.joint)
+        return response
+
     def stop_callback(self, request, response):
         response.accepted, response.message = self.session.stop(self.joint)
         state = self.session.snapshot(self.joint)
@@ -106,6 +112,10 @@ class JointNode(Node):
         result.outcome, result.message = op.outcome or 'shutdown', op.message
         result.final_state = state_message(op.final_state or self.session.snapshot(self.joint))
         with self.guard:
+            if self.context.ok():
+                current = self.session.snapshot(self.joint)
+                if current['goal_id'] == key:
+                    self.publisher.publish(state_message(current))
             action_cancel = key in self.action_cancels
         if result.outcome == 'cancelled' and action_cancel:
             # rclpy transitions to CANCELING after cancel_callback returns. A

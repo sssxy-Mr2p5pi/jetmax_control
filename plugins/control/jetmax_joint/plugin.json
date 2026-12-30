@@ -184,7 +184,7 @@
           "target_deg": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 89
+            "maximum": 90
           },
           "delta_deg": {
             "type": "integer",
@@ -467,5 +467,69 @@
         }
       }
     ]
+  },
+  "worldstate": {
+    "freshness": {
+      "ex:jetmax_joint:jetmax_joint.arm_base.state": {
+        "max_age_ms": 200,
+        "age_field": "receipt_age_ms",
+        "valid_field": "feedback_valid"
+      },
+      "ex:jetmax_joint:jetmax_joint.arm_shoulder.state": {
+        "max_age_ms": 200,
+        "age_field": "receipt_age_ms",
+        "valid_field": "feedback_valid"
+      },
+      "ex:jetmax_joint:jetmax_joint.arm_elbow.state": {
+        "max_age_ms": 200,
+        "age_field": "receipt_age_ms",
+        "valid_field": "feedback_valid"
+      },
+      "ex:jetmax_joint:jetmax_joint.gripper.state": {
+        "max_age_ms": 200
+      }
+    },
+    "outputs": {
+      "arm_base": {
+        "label": "arm_base",
+        "fields": [
+          "phase",
+          "position_raw",
+          "feedback_valid",
+          "receipt_age_ms",
+          "last_written_deg"
+        ]
+      },
+      "arm_shoulder": {
+        "label": "arm_shoulder",
+        "fields": [
+          "phase",
+          "position_raw",
+          "feedback_valid",
+          "receipt_age_ms",
+          "last_written_deg"
+        ]
+      },
+      "arm_elbow": {
+        "label": "arm_elbow",
+        "fields": [
+          "phase",
+          "position_raw",
+          "feedback_valid",
+          "receipt_age_ms",
+          "last_written_deg"
+        ]
+      },
+      "gripper": {
+        "label": "gripper",
+        "fields": [
+          "phase",
+          "position_raw",
+          "feedback_valid",
+          "receipt_age_ms",
+          "last_written_deg"
+        ]
+      }
+    }
   }
 }

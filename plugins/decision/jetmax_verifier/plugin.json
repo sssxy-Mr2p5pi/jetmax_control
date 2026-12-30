@@ -1,0 +1,13 @@
+{
+  "id": "jetmax_verifier",
+  "name": "JetMax · 动作效果核验",
+  "version": "0.1.0",
+  "description": "只使用同一终态之后的实测证据。缺少反馈时结果未知。",
+  "entry": "main.py",
+  "provides": [
+    "tool_plugin"
+  ],
+  "enabled_default": false,
+  "publishes": [],
+  "subscribes": []
+}

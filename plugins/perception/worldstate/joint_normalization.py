@@ -1,4 +1,4 @@
-"""Pure read-only normalization extracted from EX jetmax_observation.py. See README."""
+"""JetMax read-only joint normalization, shared by contract with jetmax_joint."""
 
 from __future__ import annotations
 

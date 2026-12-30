@@ -229,7 +229,12 @@ class WorldStateStore:
             self._revision += 1
             return True
 
-    def _health(self, source, slot, now):
+    def _health(self, source, slot, now, joint_max_age_ms=None):
+        fresh, expiry = HEALTH_LIMITS_MS[source]
+        if source in JOINT_PORTS and joint_max_age_ms is not None:
+            if type(joint_max_age_ms) is not int or not 1 <= joint_max_age_ms <= 500:
+                raise ValueError("invalid_joint_observation_age")
+            fresh, expiry = joint_max_age_ms, max(expiry, joint_max_age_ms)
         age = (now - slot.received_ns) / 1e6 if slot.data is not None else None
         error = slot.error
         if age is not None and age < 0:
@@ -239,7 +244,6 @@ class WorldStateStore:
         elif source in DETECTIONS and slot.data['status'] != 'ok':
             health, error = 'missing', 'upstream_status:' + slot.data['status']
         else:
-            fresh, expiry = HEALTH_LIMITS_MS[source]
             health = 'ok' if age <= fresh else 'stale' if age <= expiry else 'missing'
         source_age = None
         domain = self.stamp_domains.get(source)
@@ -261,13 +265,13 @@ class WorldStateStore:
         if health == 'ok' and domain in ('host_wall', 'ros_sim'):
             if source_age is None or source_age < 0:
                 health, error = 'missing', 'invalid_' + ('sim_time' if self.use_sim_time else 'host_wall') + '_stamp'
-            elif source_age > HEALTH_LIMITS_MS[source][0]:
-                health = 'missing' if source_age > HEALTH_LIMITS_MS[source][1] else 'stale'
+            elif source_age > fresh:
+                health = 'missing' if source_age > expiry else 'stale'
                 error = 'source_stamp_stale'
         if health != 'ok' and not error:
             error = 'source_' + health
         return dict(status=health, age_ms=max(0, age) if age is not None else None,
-                    fresh_limit_ms=HEALTH_LIMITS_MS[source][0],
+                    fresh_limit_ms=fresh,
                     error=error, seq=slot.seq, source_epoch=slot.epoch or None,
                     transport_state=slot.transport_state, source_id=source,
                     stamp_ms=slot.stamp_ms, stamp_basis='host_receive_estimate',
@@ -381,12 +385,12 @@ class WorldStateStore:
                     max_joint_skew_ms=skew, joint_skew_basis='host_receive_monotonic',
                     stale_sources=[p for p, h in health.items() if h['status'] != 'ok'])
 
-    def snapshot(self, *, now_ns=None):
+    def snapshot(self, *, now_ns=None, joint_max_age_ms=None):
         with self._lock:
             if not any(s.data is not None for s in self._slots.values()):
                 return None
             now = self.clock_ns() if now_ns is None else now_ns
-            health = {p: self._health(p, s, now) for p, s in self._slots.items()}
+            health = {p: self._health(p, s, now, joint_max_age_ms) for p, s in self._slots.items()}
             cameras = {camera: camera_summary(camera, self._slots, health, self.pairing_window_ms)
                        for camera in CAMERAS}
             joints = {name: self._joint(p, self._slots[p], now) for p, name in JOINT_PORTS.items()}
@@ -430,11 +434,34 @@ class WorldStateStore:
                                **self._joint_summary(joints, health),
                                sources={**health, 'scan': dict(status='missing', age_ms=None, error='not_configured')}))
 
-    def capture_observation(self):
+    def camera_sample(self, name, *, annotated=False):
+        """Read one source and its exact JPEG under the same store lock."""
+        with self._lock:
+            now = self.clock_ns()
+            raw, detections, marked = CAMERAS[name]
+            health = {port: self._health(port, self._slots[port], now)
+                      for port in (raw, detections, marked)}
+            camera = camera_summary(name, self._slots, health, self.pairing_window_ms)
+            port = marked if annotated else raw
+            data = camera["annotated" if annotated else "raw"]
+            if not data["available"]:
+                raise ValueError(data.get("reason") or "frame_missing")
+            if annotated:
+                if data["pairing"] != "paired":
+                    raise ValueError("frame_unpaired")
+                data.update(annotated=True, objects=plain(camera["objects"]))
+            received = health[port]["received_monotonic_ns"]
+            frame = data["frame_id"]
+            if frame is None:
+                frame = data.get("source_stamp_ns") or received
+            return dict(data=data, received_ns=received, frame=frame,
+                        source_epoch=data["source_epoch"], image=self._slots[port].jpeg)
+
+    def capture_observation(self, *, joint_max_age_ms=None):
         """Copy the summary, receipts and two raw RGB assets under the same lock."""
         with self._lock:
             now = self.clock_ns()
-            snapshot = plain(self.snapshot(now_ns=now))
+            snapshot = plain(self.snapshot(now_ns=now, joint_max_age_ms=joint_max_age_ms))
             images, receipts = {}, {}
             if snapshot:
                 # Legacy D04 can still display older messages; B04 evidence requires the selected ABI.

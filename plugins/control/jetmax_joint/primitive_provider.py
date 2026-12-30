@@ -39,6 +39,16 @@ class JointPrimitiveProvider:
         observations = self._observations()
         image = {'match': 'missing', 'available': False, 'reason': 'worldstate_unavailable'}
         jpeg = None
+        # A local camera may contribute a same-exposure JPEG. It is never a
+        # prerequisite for direct axes. Do not fetch another camera after a miss.
+        camera = self.registry.get("jetmax_perception")
+        if (camera and camera.enabled and camera.runtime_started and camera.has_method("primitive_camera")
+                and camera.plugin.context.config.get("source_mode") == "onboard"):
+            result = camera.plugin.primitive_camera()
+            if result:
+                evidence, image, jpeg = result
+                return [*observations, evidence], image, jpeg
+            return observations, dict(match="missing", available=False, reason="image_unavailable"), None
         slot = self.registry.get('worldstate')
         if slot is None:
             return observations, image, jpeg

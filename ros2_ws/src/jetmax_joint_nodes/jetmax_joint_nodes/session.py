@@ -1,4 +1,5 @@
 """Per-joint goals, one bounded I/O scheduler, and an independent deadline monitor."""
+from .arm_progress import arm_progress
 from collections import deque
 from dataclasses import dataclass, field
 import copy
@@ -68,6 +69,9 @@ class Operation:
     written: bool = False
     sent_at: float = 0.0
     settled_since: float = None
+    origin_raw: int = 0
+    best_progress: int = 0
+    progress_at: float = 0.0
     ending: str = ''
     outcome: str = ''
     message: str = ''
@@ -90,6 +94,7 @@ class Joint:
         self.target = None
         self.written = False
         self.last_written_deg = float('nan')
+        self.write_started_ns = self.write_finished_ns = 0
         self.stop_state = 'not_requested'
         self.stop_pending = False
         self.error = ''
@@ -116,6 +121,8 @@ class SharedSession:
         self.closing = False
         self.running = False
         self.inflight = None
+        self._awaiting_fresh_arm = False
+        self._discard_query = False
         self.worker = None
         self.monitor = None
 
@@ -144,6 +151,8 @@ class SharedSession:
             joint = self.joints[name]
             if not self.running or self.closing or self.fault:
                 raise ValueError(self.fault or 'Session not running')
+            if self._awaiting_fresh_arm:
+                raise ValueError('Waiting for fresh feedback after idle read timeout')
             if not self.control_enabled:
                 raise ValueError('Control disabled; read-only session')
             if not self.configured(name):
@@ -171,6 +180,7 @@ class SharedSession:
             joint.goal_id = op.goal_id
             joint.target = target
             joint.written = False
+            joint.write_started_ns = joint.write_finished_ns = 0
             joint.stop_state = 'not_requested'
             joint.error = ''
             return op
@@ -198,6 +208,19 @@ class SharedSession:
                 return False
             self._end(joint, 'cancelled', 'Cancellation accepted; physical stop unconfirmed')
             return True
+
+    def reset_error(self, name):
+        """Acknowledge a terminal joint error without issuing a hardware command."""
+        with self.lock:
+            joint = self.joints[name]
+            if self.fault or not self.running or self.closing:
+                return False, self.fault or 'Session is not running'
+            if joint.active or joint.stop_pending or joint.phase != 'error':
+                return False, 'Expected a terminal joint error'
+            if name != 'gripper' and not self._valid(joint):
+                return False, 'No fresh position feedback'
+            joint.phase, joint.error = 'idle', ''
+            return True, 'Joint error acknowledged'
 
     def stop(self, name):
         with self.lock:
@@ -259,8 +282,11 @@ class SharedSession:
         with self.lock:
             j = self.joints[name]
             arm = name != 'gripper'
-            return dict(session_id=self.session_id, joint=name, backend=self.backend.kind, phase=j.phase, goal_id=j.goal_id,
-                        control_enabled=self.control_enabled and not self.fault and not self.closing,
+            tolerance = self.cfg['joints'][name].get('tolerance_raw')
+            return dict(tolerance_raw=tolerance if tolerance is not None else -1,
+                        write_started_ns=j.write_started_ns, write_finished_ns=j.write_finished_ns,
+                        session_id=self.session_id, joint=name, backend=self.backend.kind, phase=j.phase, goal_id=j.goal_id,
+                        control_enabled=self.control_enabled and not self.fault and not self.closing and not self._awaiting_fresh_arm,
                         motion_configured=self.configured(name), feedback_valid=self._valid(j),
                         position_raw=j.value if j.value is not None else 0,
                         received_wall_ns=j.receipt_wall_ns,
@@ -270,7 +296,8 @@ class SharedSession:
                         target_deg=float(j.target) if not arm and j.target is not None else float('nan'),
                         last_written_deg=j.last_written_deg, measured_angle_valid=False,
                         measured_angle_deg=float('nan'), stop_state=j.stop_state,
-                        physical_stop_confirmed=False, error=self.fault or j.error)
+                        physical_stop_confirmed=False, error=self.fault or j.error or
+                        ('Waiting for fresh feedback after idle read timeout' if self._awaiting_fresh_arm else ''))
 
     def _latch_fault(self, message):
         if self.fault:
@@ -288,7 +315,18 @@ class SharedSession:
             with self.lock:
                 now = time.monotonic()
                 if self.inflight and now - self.inflight[0] > self.cfg['io_timeout_s'] + .02:
-                    self._latch_fault('I/O deadline exceeded; in-flight outcome unknown; no retry')
+                    # Only a position query before the first command can recover.
+                    # Never replay a write, retire a worker, or open a second bus owner.
+                    if (self.inflight[1][0] == 'read' and not self.closing and not self.fault
+                            and not self.commands and not self.stops
+                            and all(j.generation == 0 and j.active is None and not j.stop_pending
+                                    for j in self.joints.values())):
+                        if not self._discard_query:
+                            self._discard_query = self._awaiting_fresh_arm = True
+                            for joint in self.joints.values():
+                                joint.valid = False
+                    else:
+                        self._latch_fault('I/O deadline exceeded; in-flight outcome unknown; no retry')
                 for joint in self.joints.values():
                     op = joint.active
                     if not op or op.ending:
@@ -333,7 +371,7 @@ class SharedSession:
             self._perform(*task)
 
     def _perform(self, kind, item):
-        started = time.monotonic()
+        started_ns = time.monotonic_ns()
         error, value = None, None
         try:
             if kind == 'read':
@@ -345,19 +383,26 @@ class SharedSession:
                 self.backend.pwm(item.target, self.cfg['io_timeout_s'])
             else:
                 self.backend.move(JOINT_IDS[item.joint], item.target, item.duration_ms, self.cfg['io_timeout_s'])
-            if time.monotonic() - started > self.cfg['io_timeout_s']:
+            finished_ns = time.monotonic_ns()
+            if finished_ns - started_ns > self.cfg['io_timeout_s'] * 1e9:
                 raise TimeoutError('I/O returned after deadline; outcome uncertain')
         except Exception as exc:
+            finished_ns = time.monotonic_ns()
             error = exc
         with self.lock:
             self.inflight = None
             if kind == 'read':
                 joint = self.joints[item]
-                joint.query_ms = (time.monotonic() - started) * 1000
+                joint.query_ms = (finished_ns - started_ns) / 1e6
+                if self._discard_query:
+                    self._discard_query = False
+                    if error is None:
+                        error = TimeoutError('Discarded late idle position reply')
                 op = joint.active
                 if error:
                     joint.valid = False
-                    joint.error = str(error)
+                    if joint.phase != 'error':
+                        joint.error = str(error)
                     if op:
                         op.settled_since = None
                     if not isinstance(error, TimeoutError):
@@ -365,7 +410,11 @@ class SharedSession:
                     return
                 joint.value, joint.valid = value, True
                 joint.receipt, joint.receipt_wall_ns = time.monotonic(), time.time_ns()
-                joint.error = ''
+                if self._awaiting_fresh_arm and all(self._valid(j) for j in self.joints.values()
+                                                    if j.name != 'gripper'):
+                    self._awaiting_fresh_arm = False
+                if joint.phase != 'error':
+                    joint.error = ''
                 if op and op.written and not op.ending and not op.done.is_set() and joint.receipt > op.sent_at:
                     # A reply can beat the monitor thread after the deadline.
                     # Preserve that real feedback, but never finish a late goal.
@@ -373,6 +422,11 @@ class SharedSession:
                         self._end(joint, 'timeout', 'Goal deadline exceeded before target acceptance')
                         return
                     config = self.cfg['joints'][item]
+                    if item in ('arm_shoulder', 'arm_elbow'):
+                        reason = arm_progress(op, value, joint.receipt, config['tolerance_raw'])
+                        if reason:
+                            self._end(joint, 'stalled', reason)
+                            return
                     if abs(value - op.target) <= config['tolerance_raw']:
                         if op.settled_since is None:
                             op.settled_since = joint.receipt
@@ -392,11 +446,14 @@ class SharedSession:
             else:
                 op = item
                 joint = self.joints[op.joint]
+                joint.write_started_ns, joint.write_finished_ns = started_ns, finished_ns
                 if error:
                     self._latch_fault('Motion write outcome uncertain: ' + str(error))
                     return
                 op.written = joint.written = True
                 op.sent_at = time.monotonic()
+                if op.joint != 'gripper':
+                    op.origin_raw = joint.value
                 if op.joint == 'gripper':
                     # Board write_word_data accepts integer degrees, not fractional positioning.
                     joint.last_written_deg = float(round(op.target))
